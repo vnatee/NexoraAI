@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext, useRef } from "react";
+import { useCallback, useState, useEffect, useContext, useRef } from "react";
 import { Stack, TextField } from "@fluentui/react";
 import { Button, Spinner, Tooltip } from "@fluentui/react-components";
 import { Attach24Regular, Dismiss16Regular, Document24Regular, Send28Filled } from "@fluentui/react-icons";
@@ -17,8 +17,11 @@ const MAX_IMAGE_COUNT = 4;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const ACCEPTED_DOCUMENT_EXTENSIONS = new Set(["pdf", "docx", "pptx", "xlsx", "txt", "csv", "md"]);
+const ACCEPTED_AUDIO_TYPES = new Set(["audio/mpeg", "audio/mp4", "video/mp4", "audio/ogg", "audio/wav", "audio/x-wav", "audio/webm"]);
+const ACCEPTED_AUDIO_EXTENSIONS = new Set(["mp3", "m4a", "mp4", "ogg", "wav", "webm"]);
 const MAX_DOCUMENT_COUNT = 10;
 const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 const DOCUMENT_POLL_INTERVAL_MS = 1_000;
 const DOCUMENT_POLL_ATTEMPTS = 120;
 
@@ -80,8 +83,14 @@ export const QuestionInput = ({
     const [isPreparingDocuments, setIsPreparingDocuments] = useState(false);
     const [evidenceMatrix, setEvidenceMatrix] = useState(false);
     const [attachmentEvidenceScope, setAttachmentEvidenceScope] = useState<EvidenceMatrixOptions["attachmentEvidenceScope"]>("knowledge_only");
+    const [audioAvailable, setAudioAvailable] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const audioFileHandlerRef = useRef<((file: File) => Promise<void>) | null>(null);
     const conversationIdRef = useRef(conversationId);
+
+    const registerAudioFileHandler = useCallback((handler: ((file: File) => Promise<void>) | null) => {
+        audioFileHandlerRef.current = handler;
+    }, []);
 
     useEffect(() => {
         initQuestion && setQuestion(initQuestion);
@@ -214,8 +223,24 @@ export const QuestionInput = ({
             const extension = file.name.split(".").pop()?.toLowerCase() || "";
             return ACCEPTED_DOCUMENT_EXTENSIONS.has(extension);
         });
-        if (images.length + documentFiles.length !== files.length) {
-            setAttachmentError("Supported files: PNG, JPEG, WebP, GIF, PDF, DOCX, PPTX, XLSX, TXT, CSV, and Markdown.");
+        const audioFiles = files.filter(file => {
+            const extension = file.name.split(".").pop()?.toLowerCase() || "";
+            return ACCEPTED_AUDIO_TYPES.has(file.type) || ACCEPTED_AUDIO_EXTENSIONS.has(extension);
+        });
+        if (images.length + documentFiles.length + audioFiles.length !== files.length) {
+            setAttachmentError("Supported files: PNG, JPEG, WebP, GIF, PDF, DOCX, PPTX, XLSX, TXT, CSV, Markdown, MP3, M4A, MP4, OGG, WAV, and WebM.");
+            return;
+        }
+        if (audioFiles.length > 1) {
+            setAttachmentError("Select one audio file at a time for transcription.");
+            return;
+        }
+        if (audioFiles.length && !audioAvailable) {
+            setAttachmentError("Audio is disabled for this Agent. Select an Audio Profile, save the draft, and try again.");
+            return;
+        }
+        if (audioFiles.some(file => file.size > MAX_AUDIO_BYTES)) {
+            setAttachmentError("Audio files must be 25 MB or smaller.");
             return;
         }
         if (documentFiles.length && !documentsAvailable) {
@@ -248,6 +273,11 @@ export const QuestionInput = ({
             return;
         }
         try {
+            if (audioFiles[0]) {
+                const handler = audioFileHandlerRef.current;
+                if (!handler) throw new Error("Audio transcription is not ready. Save the Agent and try again.");
+                await handler(audioFiles[0]);
+            }
             const newAttachments = await Promise.all(images.map(fileToAttachment));
             setAttachments(current => [...current, ...newAttachments]);
             setDocuments(current => [
@@ -311,14 +341,18 @@ export const QuestionInput = ({
     const disableRequiredAccessControl = requireLogin && !loggedIn;
     const sendQuestionDisabled = disabled || isPreparingDocuments || (!question.trim() && attachments.length === 0 && documents.length === 0) || disableRequiredAccessControl;
     const attachmentControlDisabled =
-        disabled || isPreparingDocuments || disableRequiredAccessControl || (!documentsAvailable && !imagesAvailable);
+        disabled || isPreparingDocuments || disableRequiredAccessControl || (!documentsAvailable && !imagesAvailable && !audioAvailable);
     const attachmentTooltip = attachmentControlDisabled
         ? attachmentDisabledReason || imageDisabledReason || "Attachments are not available for this agent."
-        : documentsAvailable && imagesAvailable
-          ? "Attach images or documents"
+        : audioAvailable && (documentsAvailable || imagesAvailable)
+          ? "Attach images, documents, or audio"
+          : documentsAvailable && imagesAvailable
+            ? "Attach images or documents"
           : documentsAvailable
             ? "Attach documents"
-            : "Attach images";
+            : imagesAvailable
+              ? "Attach images"
+              : "Attach audio";
 
     if (disableRequiredAccessControl) {
         placeholder = "Please login to continue...";
@@ -418,7 +452,7 @@ export const QuestionInput = ({
                     ref={fileInputRef}
                     className={styles.hiddenFileInput}
                     type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.docx,.pptx,.xlsx,.txt,.csv,.md"
+                    accept="image/png,image/jpeg,image/webp,image/gif,.pdf,.docx,.pptx,.xlsx,.txt,.csv,.md,.mp3,.m4a,.mp4,.ogg,.wav,.webm,audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm"
                     multiple
                     onChange={event => {
                         void addFiles(Array.from(event.target.files || []));
@@ -426,7 +460,7 @@ export const QuestionInput = ({
                     }}
                 />
                 <div className={styles.questionInputOptionsContainer}>
-                    {showAttachmentButton && (
+                    {(showAttachmentButton || audioAvailable) && (
                         <Tooltip content={attachmentTooltip} relationship="description">
                             <Button
                                 size="large"
@@ -462,7 +496,14 @@ export const QuestionInput = ({
                     </Tooltip>
                 </div>
                 {showSpeechInput && <SpeechInput updateQuestion={setQuestion} />}
-                <ManagedAudioInput updateQuestion={setQuestion} getAccessToken={getAccessToken} agentId={agentId} disabled={disableRequiredAccessControl} />
+                <ManagedAudioInput
+                    updateQuestion={setQuestion}
+                    getAccessToken={getAccessToken}
+                    agentId={agentId}
+                    disabled={disableRequiredAccessControl}
+                    onAvailabilityChange={setAudioAvailable}
+                    registerAudioFileHandler={registerAudioFileHandler}
+                />
             </Stack>
         </div>
     );

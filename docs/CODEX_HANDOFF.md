@@ -3118,6 +3118,11 @@ remains available even when the browser cannot expose microphone recording.
 Agent configuration labels the file policy **Image and document attachments**;
 audio remains separate because its transient file is converted to editable
 text before the message is sent and is not retained as a message attachment.
+The shared paperclip picker accepts supported image, document, and audio files;
+audio is routed to managed transcription while the microphone remains a
+separate action. Selecting audio for an Agent with Audio disabled returns a
+clear configuration message instead of greying out audio files in the browser
+picker.
 
 Audio Usage Analytics records only operation, profile/provider/model, route
 type/gateway adapter, managed
