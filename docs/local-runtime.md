@@ -176,7 +176,9 @@ environment. See [`licensing.md`](licensing.md).
 
 ## Built-in CPU document processor
 
-Docling starts with the portable runtime and does not require a GPU. The
+Docling starts with the portable runtime and does not require a GPU. RapidOCR
+checkpoints for Thai and English are prepared in the persistent
+`nexora_docling_models` volume before the service starts. The
 application first uses lightweight extraction for machine-readable PDF and then
 uses Docling for scanned PDF, Office documents, images, layout, and tables.
 

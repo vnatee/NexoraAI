@@ -72,6 +72,17 @@ def test_external_gateway_mode_disables_all_bundled_model_runtimes():
     assert "gpustack" not in command
 
 
+def test_docling_runtime_prefetches_persistent_thai_and_english_ocr_models():
+    compose = (ROOT / "docker-compose.local-runtime.yml").read_text(encoding="utf-8")
+
+    assert "docling-models:" in compose
+    assert "nexora_docling_models:/opt/app-root/src/.cache/docling/models" in compose
+    assert "--rapidocr-backend-lang onnxruntime:th" in compose
+    assert "--rapidocr-backend-lang onnxruntime:en" in compose
+    assert "DOCLING_SERVE_LOAD_MODELS_AT_BOOT" in compose
+    assert "DOCLING_SERVE_IDLE_UNLOAD_SECONDS" in compose
+
+
 def test_optional_features_add_tls_ocr_and_datadog_files():
     command = nexora_runtime.build_command(
         "up",

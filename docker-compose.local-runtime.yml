@@ -283,15 +283,35 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command: ["ollama pull \"$${EMBEDDING_MODEL}\" && ollama pull \"$${LLM_MODEL}\""]
 
+  docling-models:
+    image: ${DOCLING_SERVE_IMAGE:-quay.io/docling-project/docling-serve:latest}
+    restart: "no"
+    volumes:
+      - nexora_docling_models:/opt/app-root/src/.cache/docling/models
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        docling-tools models download rapidocr
+        --rapidocr-backend-lang onnxruntime:th
+        --rapidocr-backend-lang onnxruntime:en
+        -o /opt/app-root/src/.cache/docling/models
+
   docling:
     image: ${DOCLING_SERVE_IMAGE:-quay.io/docling-project/docling-serve:latest}
     restart: unless-stopped
     cpus: ${DOCLING_CPUS:-2.0}
-    mem_limit: ${DOCLING_MEMORY_LIMIT:-6g}
+    mem_limit: ${DOCLING_MEMORY_LIMIT:-4g}
+    depends_on:
+      docling-models:
+        condition: service_completed_successfully
+    volumes:
+      - nexora_docling_models:/opt/app-root/src/.cache/docling/models
     environment:
       DOCLING_SERVE_ENABLE_UI: "false"
       DOCLING_SERVE_MAX_NUM_PAGES: ${DOCLING_SERVE_MAX_NUM_PAGES:-500}
       DOCLING_SERVE_MAX_FILE_SIZE: ${DOCLING_SERVE_MAX_FILE_SIZE:-104857600}
+      DOCLING_SERVE_LOAD_MODELS_AT_BOOT: ${DOCLING_SERVE_LOAD_MODELS_AT_BOOT:-false}
+      DOCLING_SERVE_IDLE_UNLOAD_SECONDS: ${DOCLING_SERVE_IDLE_UNLOAD_SECONDS:-300}
       DOCLING_DEVICE: ${DOCLING_DEVICE:-cpu}
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:5001/health"]
@@ -305,6 +325,7 @@ volumes:
   nexora_minio_data:
   nexora_qdrant_data:
   nexora_ollama_data:
+  nexora_docling_models:
   nexora_chat_attachments:
 
 networks:

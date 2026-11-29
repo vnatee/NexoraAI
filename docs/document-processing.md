@@ -39,6 +39,12 @@ built-in processor does not accept encrypted documents or legacy DOC, XLS, and
 PPT files. CPU OCR is suitable for standard workloads; large scanned batches
 should use an external, cloud, or GPU-backed processing provider.
 
+The portable runtime stores Docling artifacts in the persistent
+`nexora_docling_models` volume and downloads RapidOCR checkpoints for Thai and
+English before Docling starts. Its default memory limit is 4 GB, model loading
+at boot is disabled, and idle models unload after five minutes. These limits can
+be overridden for larger workloads.
+
 ## Routing rules
 
 Personal, Team, and Global uploads default to **Auto — use routing rules**.
