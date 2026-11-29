@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -67,8 +68,21 @@ def _headers(profile: dict[str, Any]) -> dict[str, str]:
     return {"Authorization": f"Bearer {api_key}"}
 
 
-def _url(profile: dict[str, Any], path_field: str) -> str:
+def _url(profile: dict[str, Any], path_field: str, model: str) -> str:
+    if profile.get("api_style") == "azure_deployment":
+        operation = "transcriptions" if path_field == "transcription_path" else "speech"
+        deployment = quote(model, safe="")
+        return (
+            f"{str(profile['base_url']).rstrip('/')}"
+            f"/openai/deployments/{deployment}/audio/{operation}"
+        )
     return f"{str(profile['base_url']).rstrip('/')}{str(profile[path_field])}"
+
+
+def _query_params(profile: dict[str, Any]) -> dict[str, str] | None:
+    if profile.get("api_style") == "azure_deployment":
+        return {"api-version": str(profile.get("azure_api_version") or "")}
+    return None
 
 
 async def transcribe_audio(
@@ -91,8 +105,9 @@ async def transcribe_audio(
     started = time.perf_counter()
     try:
         response = await session.post(
-            _url(profile, "transcription_path"),
+            _url(profile, "transcription_path", str(profile.get("transcription_model") or "")),
             headers=_headers(profile),
+            params=_query_params(profile),
             data=data,
             files={"file": (safe_name, content, normalized_type)},
         )
@@ -147,8 +162,9 @@ async def synthesize_speech(
     started = time.perf_counter()
     try:
         response = await session.post(
-            _url(profile, "speech_path"),
+            _url(profile, "speech_path", str(profile.get("speech_model") or "")),
             headers={**_headers(profile), "Content-Type": "application/json"},
+            params=_query_params(profile),
             json=request_body,
         )
         if response.status_code >= 400:

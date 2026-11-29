@@ -33,6 +33,8 @@ interface AudioProfile {
     _id: string;
     name: string;
     provider_type: "openai_compatible";
+    api_style: "openai_v1" | "azure_deployment";
+    azure_api_version?: string;
     route_type: "direct" | "enterprise_gateway";
     gateway_adapter: "generic_openai" | "mulesoft" | "litellm";
     auth_type: "none" | "bearer" | "api_key_header" | "client_credentials_headers";
@@ -130,6 +132,7 @@ export function AudioProfilesPage() {
                 <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>{profile.base_url}</Typography>
                 <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap justifyContent="center" sx={{ mt: 2 }}>
                     <Chip size="small" variant="outlined" label={profile.route_type === "enterprise_gateway" ? `Gateway · ${profile.gateway_adapter === "mulesoft" ? "MuleSoft" : profile.gateway_adapter === "litellm" ? "LiteLLM" : "Generic"}` : "Direct"} />
+                    {profile.api_style === "azure_deployment" && <Chip size="small" variant="outlined" label="Azure deployment API" />}
                     {profile.supports_input && <Chip size="small" variant="outlined" label="Speech to text" />}
                     {profile.supports_output && <Chip size="small" variant="outlined" label="Text to speech" />}
                     {profile.has_api_key && <Chip size="small" variant="outlined" label="Key stored" />}
@@ -166,6 +169,8 @@ function AudioProfileDialog({ open, value, onClose, onSave }: { open: boolean; v
         setForm({
             name: value?.name ?? "",
             provider_type: "openai_compatible",
+            api_style: value?.api_style ?? "openai_v1",
+            azure_api_version: value?.azure_api_version ?? "2025-03-01-preview",
             route_type: value?.route_type ?? "direct",
             gateway_adapter: value?.gateway_adapter ?? "generic_openai",
             auth_type: value?.auth_type ?? (value?.has_api_key ? "bearer" : "none"),
@@ -191,12 +196,28 @@ function AudioProfileDialog({ open, value, onClose, onSave }: { open: boolean; v
     const field = (name: string) => String(form[name] ?? "");
     const checked = (name: string) => form[name] !== false;
     const set = (name: string, next: string | boolean) => setForm(current => ({ ...current, [name]: next }));
-    const invalid = !field("name").trim() || !field("base_url").trim() || (!checked("supports_input") && !checked("supports_output")) || (checked("supports_input") && !field("transcription_model").trim()) || (checked("supports_output") && !field("speech_model").trim()) || (field("auth_type") === "client_credentials_headers" && !field("credential_id").trim()) || (field("auth_type") !== "none" && !value?.has_api_key && !field("api_key").trim());
+    const invalid = !field("name").trim() || !field("base_url").trim() || (!checked("supports_input") && !checked("supports_output")) || (checked("supports_input") && !field("transcription_model").trim()) || (checked("supports_output") && !field("speech_model").trim()) || (field("api_style") === "azure_deployment" && !field("azure_api_version").trim()) || (field("auth_type") === "client_credentials_headers" && !field("credential_id").trim()) || (field("auth_type") !== "none" && !value?.has_api_key && !field("api_key").trim());
     return <Dialog open={open} onClose={onClose} fullWidth maxWidth="md">
         <DialogTitle>{value ? "Edit" : "Add"} Audio Profile</DialogTitle>
         <DialogContent dividers><Stack spacing={2}>
             <TextField label="Profile name" value={field("name")} onChange={event => set("name", event.target.value)} />
             <TextField select label="Provider type" value="openai_compatible" disabled><MenuItem value="openai_compatible">OpenAI-compatible API</MenuItem></TextField>
+            <TextField select label="API style" value={field("api_style")} onChange={event => {
+                const apiStyle = event.target.value;
+                setForm(current => ({
+                    ...current,
+                    api_style: apiStyle,
+                    ...(apiStyle === "azure_deployment" ? {
+                        auth_type: "api_key_header",
+                        api_key_header: "api-key",
+                        transcription_path: "/audio/transcriptions",
+                        speech_path: "/audio/speech"
+                    } : {})
+                }));
+            }}>
+                <MenuItem value="openai_v1">OpenAI-compatible v1</MenuItem>
+                <MenuItem value="azure_deployment">Azure OpenAI deployment API</MenuItem>
+            </TextField>
             <Stack direction={{ xs: "column", md: "row" }} spacing={1}>
                 <TextField fullWidth select label="Route" value={field("route_type")} onChange={event => set("route_type", event.target.value)}>
                     <MenuItem value="direct">Direct provider</MenuItem>
@@ -208,9 +229,9 @@ function AudioProfileDialog({ open, value, onClose, onSave }: { open: boolean; v
                     <MenuItem value="generic_openai">Generic OpenAI-compatible</MenuItem>
                 </TextField>
             </Stack>
-            <TextField label="Base URL" value={field("base_url")} onChange={event => set("base_url", event.target.value)} helperText="Example: http://speech-server:8000/v1 or your external AI gateway URL" />
-            <Stack direction={{ xs: "column", md: "row" }} spacing={1}><TextField fullWidth label="Transcription path" value={field("transcription_path")} onChange={event => set("transcription_path", event.target.value)} /><TextField fullWidth label="Speech path" value={field("speech_path")} onChange={event => set("speech_path", event.target.value)} /></Stack>
-            <Stack direction={{ xs: "column", md: "row" }} spacing={1}><TextField fullWidth label="Transcription model" value={field("transcription_model")} disabled={!checked("supports_input")} onChange={event => set("transcription_model", event.target.value)} /><TextField fullWidth label="Speech model" value={field("speech_model")} disabled={!checked("supports_output")} onChange={event => set("speech_model", event.target.value)} /></Stack>
+            <TextField label={field("api_style") === "azure_deployment" ? "Azure resource endpoint" : "Base URL"} value={field("base_url")} onChange={event => set("base_url", event.target.value)} helperText={field("api_style") === "azure_deployment" ? "Example: https://your-resource.cognitiveservices.azure.com (no /openai path or query string)" : "Example: http://speech-server:8000/v1 or your external AI gateway URL"} />
+            {field("api_style") === "azure_deployment" ? <TextField label="Azure API version" value={field("azure_api_version")} onChange={event => set("azure_api_version", event.target.value)} helperText="Use the API version shown by Azure for this deployment" /> : <Stack direction={{ xs: "column", md: "row" }} spacing={1}><TextField fullWidth label="Transcription path" value={field("transcription_path")} onChange={event => set("transcription_path", event.target.value)} /><TextField fullWidth label="Speech path" value={field("speech_path")} onChange={event => set("speech_path", event.target.value)} /></Stack>}
+            <Stack direction={{ xs: "column", md: "row" }} spacing={1}><TextField fullWidth label={field("api_style") === "azure_deployment" ? "Transcription deployment name" : "Transcription model"} value={field("transcription_model")} disabled={!checked("supports_input")} onChange={event => set("transcription_model", event.target.value)} /><TextField fullWidth label={field("api_style") === "azure_deployment" ? "Speech deployment name" : "Speech model"} value={field("speech_model")} disabled={!checked("supports_output")} onChange={event => set("speech_model", event.target.value)} /></Stack>
             <TextField label="Default voice" value={field("voice")} disabled={!checked("supports_output")} onChange={event => set("voice", event.target.value)} />
             <TextField select label="Authentication" value={field("auth_type")} onChange={event => set("auth_type", event.target.value)}>
                 <MenuItem value="none">None (private network)</MenuItem>

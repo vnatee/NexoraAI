@@ -3092,6 +3092,14 @@ and encrypted client-ID/client-secret headers. A System Admin can upload an
 audio sample from an Audio Profile card to test the complete transcription
 route; the response transcript is not returned to the management UI or stored.
 
+Direct Azure OpenAI audio deployments are supported as a separate API style.
+The profile stores a validated HTTPS Resource endpoint, Deployment names, and
+an explicit Azure API version. Runtime safely builds
+`/openai/deployments/{deployment}/audio/{operation}` and sends `api-version` as
+a controlled query parameter, matching Azure's deployment-specific curl
+contract without permitting arbitrary query strings in configured URLs. Azure
+profiles support the encrypted `api-key` header or an Entra Bearer token.
+
 Audio Usage Analytics records only operation, profile/provider/model, route
 type/gateway adapter, managed
 User/Team/Agent identifiers, duration when reported by the provider, character
@@ -3101,8 +3109,8 @@ Analytics UI includes an Audio tab and a content-free raw Audio CSV export.
 Transcription calls whose compatible provider does not report duration remain
 explicitly unpriced rather than estimating an inaccurate duration.
 
-Focused Audio routing, profile, usage, Agent assignment, and speech regression
-validation passes (`31 passed`). TypeScript checking and the memory-safe
+Focused Audio routing, profile, usage, Agent assignment, Azure deployment, and
+speech regression validation passes (`34 passed`). TypeScript checking and the memory-safe
 production build pass. The broader service-free regression excluding the two
 environment-dependent application suites reaches `1144 passed`, `1 deselected`,
 with the same `7 failed` stale `businessMetadata`/search-field expectations

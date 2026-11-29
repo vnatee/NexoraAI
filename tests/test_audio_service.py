@@ -123,6 +123,44 @@ async def test_transcription_supports_client_credential_headers(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_transcription_uses_azure_deployment_route_and_api_version(monkeypatch):
+    captured = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["api_key"] = request.headers.get("api-key")
+        captured["body"] = await request.aread()
+        return httpx.Response(200, json={"text": "hello"})
+
+    profile = audio_profile(
+        monkeypatch,
+        api_style="azure_deployment",
+        azure_api_version="2025-03-01-preview",
+        base_url="https://resource.cognitiveservices.azure.com",
+        supports_output=False,
+        speech_model="",
+        auth_type="api_key_header",
+        api_key_header="api-key",
+        transcription_model="gpt-4o-transcribe",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await transcribe_audio(
+            profile,
+            filename="voice.wav",
+            content_type="audio/wav",
+            content=wav_bytes(),
+            client=client,
+        )
+
+    assert captured["url"] == (
+        "https://resource.cognitiveservices.azure.com/openai/deployments/"
+        "gpt-4o-transcribe/audio/transcriptions?api-version=2025-03-01-preview"
+    )
+    assert captured["api_key"] == "private-key"
+    assert b'gpt-4o-transcribe' in captured["body"]
+
+
+@pytest.mark.asyncio
 async def test_speech_uses_openai_compatible_contract(monkeypatch):
     captured = {}
 

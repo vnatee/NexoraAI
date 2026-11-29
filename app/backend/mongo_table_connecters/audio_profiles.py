@@ -15,7 +15,10 @@ from mongo_table_connecters.mongo_connector import get_database
 
 collection = get_database()["audio_profiles"]
 AUTH_TYPES = {"none", "bearer", "api_key_header", "client_credentials_headers"}
+AUDIO_API_STYLES = {"openai_v1", "azure_deployment"}
 HEADER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
+AZURE_DEPLOYMENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+AZURE_API_VERSION = re.compile(r"^\d{4}-\d{2}-\d{2}(?:-preview)?$")
 
 
 def _non_negative_price(value: object, label: str) -> float | None:
@@ -66,6 +69,9 @@ def normalize_audio_profile(payload: object, existing: dict[str, Any] | None = N
     provider_type = str(payload.get("provider_type") or current.get("provider_type") or "").strip().lower()
     if provider_type != "openai_compatible":
         raise ValueError("Audio provider type must be openai_compatible")
+    api_style = str(payload.get("api_style") or current.get("api_style") or "openai_v1").strip().lower()
+    if api_style not in AUDIO_API_STYLES:
+        raise ValueError("Audio API style must be openai_v1 or azure_deployment")
     supports_input = payload.get("supports_input", current.get("supports_input", True)) is not False
     supports_output = payload.get("supports_output", current.get("supports_output", True)) is not False
     if not supports_input and not supports_output:
@@ -83,6 +89,15 @@ def normalize_audio_profile(payload: object, existing: dict[str, Any] | None = N
         raise ValueError("Transcription model is required when audio input is enabled")
     if supports_output and not speech_model:
         raise ValueError("Speech model is required when audio output is enabled")
+    azure_api_version = str(
+        payload.get("azure_api_version") or current.get("azure_api_version") or ""
+    ).strip()
+    if api_style == "azure_deployment":
+        if not AZURE_API_VERSION.fullmatch(azure_api_version):
+            raise ValueError("Azure API version must use YYYY-MM-DD or YYYY-MM-DD-preview")
+        for deployment in (transcription_model if supports_input else "", speech_model if supports_output else ""):
+            if deployment and not AZURE_DEPLOYMENT_NAME.fullmatch(deployment):
+                raise ValueError("Azure Audio deployment names may contain only letters, numbers, dots, hyphens, and underscores")
 
     api_key_ciphertext = current.get("api_key_ciphertext")
     if payload.get("clear_api_key") is True:
@@ -96,6 +111,8 @@ def normalize_audio_profile(payload: object, existing: dict[str, Any] | None = N
     ).strip().lower()
     if auth_type not in AUTH_TYPES:
         raise ValueError("Audio authentication must be none, bearer, api_key_header, or client_credentials_headers")
+    if api_style == "azure_deployment" and auth_type == "none":
+        raise ValueError("Azure deployment API requires API key or Bearer authentication")
     credential_id = str(payload.get("credential_id", current.get("credential_id") or "")).strip()[:500]
     if auth_type == "client_credentials_headers" and not credential_id:
         raise ValueError("Client ID is required for client credential headers")
@@ -110,13 +127,21 @@ def normalize_audio_profile(payload: object, existing: dict[str, Any] | None = N
     )
     if auth_type != "none" and not api_key_ciphertext:
         raise ValueError("A secret is required for the selected Audio authentication")
+    base_url = _safe_base_url(payload.get("base_url") or current.get("base_url"))
+    parsed_base_url = urlparse(base_url)
+    if api_style == "azure_deployment" and (
+        parsed_base_url.scheme != "https" or parsed_base_url.path not in {"", "/"}
+    ):
+        raise ValueError("Azure deployment API requires an HTTPS resource endpoint without a path")
 
     return {
         "name": name,
         "provider_type": provider_type,
+        "api_style": api_style,
+        "azure_api_version": azure_api_version if api_style == "azure_deployment" else "",
         "route_type": route_type,
         "gateway_adapter": gateway_adapter,
-        "base_url": _safe_base_url(payload.get("base_url") or current.get("base_url")),
+        "base_url": base_url,
         "transcription_path": _safe_path(
             payload.get("transcription_path") or current.get("transcription_path"),
             "/audio/transcriptions",
@@ -163,6 +188,7 @@ def serialize_audio_profile(profile: dict[str, Any]) -> dict[str, Any]:
     }
     public.setdefault("route_type", "direct")
     public.setdefault("gateway_adapter", "generic_openai")
+    public.setdefault("api_style", "openai_v1")
     public.setdefault("auth_type", "bearer" if profile.get("api_key_ciphertext") else "none")
     return public | {"has_api_key": bool(profile.get("api_key_ciphertext"))}
 

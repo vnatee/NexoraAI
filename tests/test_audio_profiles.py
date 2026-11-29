@@ -40,6 +40,25 @@ def test_audio_profile_accepts_mulesoft_and_litellm_gateway_adapters():
     assert litellm["gateway_adapter"] == "litellm"
 
 
+def test_audio_profile_normalizes_azure_deployment_api(monkeypatch):
+    monkeypatch.setenv("APP_DATA_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    profile = audio_profiles.normalize_audio_profile(profile_payload(
+        api_style="azure_deployment",
+        azure_api_version="2025-03-01-preview",
+        base_url="https://resource.cognitiveservices.azure.com/",
+        supports_output=False,
+        speech_model="",
+        auth_type="api_key_header",
+        api_key_header="api-key",
+        api_key="azure-key",
+        transcription_model="gpt-4o-transcribe",
+    ))
+
+    assert profile["base_url"] == "https://resource.cognitiveservices.azure.com"
+    assert profile["azure_api_version"] == "2025-03-01-preview"
+    assert profile["transcription_model"] == "gpt-4o-transcribe"
+
+
 def test_audio_profile_encrypts_api_key_and_never_serializes_ciphertext(monkeypatch):
     monkeypatch.setenv("APP_DATA_ENCRYPTION_KEY", Fernet.generate_key().decode())
     profile = audio_profiles.normalize_audio_profile(profile_payload(api_key="private-key"))
@@ -83,6 +102,7 @@ def test_audio_profile_normalizes_mulesoft_client_headers(monkeypatch):
         ({"route_type": "enterprise_gateway", "gateway_adapter": "unknown"}, "adapter"),
         ({"auth_type": "client_credentials_headers"}, "Client ID"),
         ({"auth_type": "api_key_header", "api_key_header": "bad header"}, "header names"),
+        ({"api_style": "azure_deployment", "azure_api_version": "latest"}, "Azure API version"),
     ],
 )
 def test_audio_profile_rejects_unsafe_or_incomplete_configuration(changes, message):
