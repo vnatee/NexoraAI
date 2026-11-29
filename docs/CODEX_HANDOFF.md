@@ -1,6 +1,6 @@
 # Codex handoff — NexoraAI
 
-Last updated: 2026-11-27 Asia/Bangkok
+Last updated: 2026-11-29 Asia/Bangkok
 
 This document replaces a raw chat transcript as the engineering handoff. It
 captures the decisions and evidence needed to continue without storing copied
@@ -9,7 +9,7 @@ logs, credentials, attachments, or repetitive conversational text.
 ## Repository state
 
 - Workspace: `/workspaces/NexoraAI`
-- Branch: `feature/personal-mail-profiles`
+- Branch: `feature/runtime-deployment-hardening`
 - Remote safety checkpoint: `feature/external-agent-access` at `326b832`
   before the External Channel foundation changes.
 - Current product-history root: `436fd69 feat: initialize NexoraAI enterprise
@@ -85,6 +85,20 @@ Decisions already made with the product owner:
   behavior, not as a full rewrite.
 
 ## Implemented work
+
+### Portable deployment hardening
+
+- `./nexora deploy app` is the routine feature-update path. It does not rebuild
+  GPUStack or Docling, and it stops bundled Ollama in modes that do not use it.
+- The guarded update temporarily stops memory-heavy runtimes, rebuilds only App
+  and Line Bridge, waits for health, restores the runtimes, and refreshes the
+  TLS gateway when enabled.
+- The previous App image ID is captured before deployment and automatically
+  restored when the new App fails its health check.
+- Host preflight reports the pinned MongoDB/kernel conflict, low Docker disk,
+  insufficient build memory, and missing swap on constrained all-in-one VMs.
+- Focused runtime tests cover the no-GPUStack-build plan, rollback, and unsafe
+  host checks.
 
 ### External customer Agent channel — foundation
 

@@ -109,6 +109,10 @@ Validate the selected stack without starting it:
 ./nexora preflight
 ```
 
+Preflight also reports unsafe host conditions relevant to the portable stack,
+including the known pinned MongoDB/kernel conflict, low Docker-disk capacity,
+insufficient build memory, and an 8 GB all-in-one host without swap.
+
 ## Start
 
 The first start builds the application image and downloads BGE-M3 plus the
@@ -151,6 +155,27 @@ file and recreate only the application container:
 
 The bootstrap endpoint remains closed after the first local identity exists,
 but removing the token reduces exposure and prevents accidental reuse.
+
+## Deploy an application update
+
+For an existing installation, use the guarded application deployment instead
+of rebuilding the complete infrastructure:
+
+```bash
+./nexora deploy app
+```
+
+The command stops bundled Ollama when the selected mode does not use it,
+temporarily stops Docling and the selected private model control plane to free
+build memory, and rebuilds only the App and Line Bridge. It then restores the
+heavy runtimes without rebuilding them and refreshes the TLS gateway when TLS
+is enabled. Every recreated service must pass its health check. If the new App
+does not become healthy, the launcher recreates App and Line Bridge from the
+previous image ID and reports the failed deployment.
+
+`./nexora up` and `./nexora infra up` remain initial-installation and topology
+reconciliation commands. Do not use them for a routine App-only update on a
+memory-constrained all-in-one VM.
 
 The loopback HTTP address is for installation and host-local maintenance. Before
 allowing remote users, enable the production TLS gateway described in
@@ -248,6 +273,9 @@ The Compose stack can run unchanged on an Azure VM. For a production VM:
    log retention, patching, and restore drills.
 6. Attach a supported GPU or move Ollama to a private GPU host for production
    throughput. CPU mode is intended primarily for evaluation and light loads.
+7. Run `./nexora deploy app` for routine feature updates. On an 8 GB all-in-one
+   VM, configure swap or move document/model runtimes to separate hosts before
+   running concurrent builds and production traffic.
 
 For governed multi-GPU model serving, use the optional
 [`private-model-control-plane.md`](private-model-control-plane.md) overlay. It

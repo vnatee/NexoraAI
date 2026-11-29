@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import os
+import platform
 import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -109,6 +112,95 @@ def compose_prefix(settings: dict[str, str], mode: str, features: set[str]) -> l
     return command
 
 
+def base_compose_prefix(settings: dict[str, str]) -> list[str]:
+    """Compose prefix used to stop legacy services hidden by mode overlays."""
+
+    docker_command = settings.get("DOCKER_COMMAND", "docker")
+    env_path = Path(settings.get("ENV_FILE", ".env.local-runtime"))
+    env_path = env_path if env_path.is_absolute() else ROOT / env_path
+    return [
+        *shlex.split(docker_command),
+        "compose",
+        "--env-file",
+        str(env_path),
+        "-f",
+        str(ROOT / "docker-compose.local-runtime.yml"),
+    ]
+
+
+def _gib(value: int) -> float:
+    return value / (1024**3)
+
+
+def _memory_capacity() -> tuple[int, int, int]:
+    values: dict[str, int] = {}
+    for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+        key, raw = line.split(":", 1)
+        values[key] = int(raw.strip().split()[0]) * 1024
+    return values.get("MemTotal", 0), values.get("MemAvailable", 0), values.get("SwapTotal", 0)
+
+
+def _kernel_version(release: str) -> tuple[int, int]:
+    parts = release.split("-", 1)[0].split(".")
+    try:
+        return int(parts[0]), int(parts[1])
+    except (IndexError, ValueError):
+        return 0, 0
+
+
+def assess_host_capacity(
+    *,
+    mode: str,
+    kernel_release: str,
+    total_memory: int,
+    available_memory: int,
+    swap_total: int,
+    disk_available: int,
+) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    if _kernel_version(kernel_release) >= (6, 19):
+        errors.append(
+            f"Linux {kernel_release} is incompatible with the pinned mongo:8.0 image; "
+            "boot a validated kernel before deployment"
+        )
+    if disk_available < 4 * 1024**3:
+        errors.append(f"Docker storage has only {_gib(disk_available):.1f} GiB free; at least 4 GiB is required")
+    if total_memory + swap_total < 6 * 1024**3:
+        errors.append("App deployment requires at least 6 GiB of RAM plus swap")
+    if available_memory + swap_total < 2500 * 1024**2:
+        errors.append(
+            f"Only {_gib(available_memory):.1f} GiB RAM and {_gib(swap_total):.1f} GiB swap are available; "
+            "stop memory-heavy runtimes or add swap before building"
+        )
+    if swap_total == 0:
+        warnings.append("No swap is configured; an 8 GiB all-in-one VM has little protection from build spikes")
+    if mode == "private-enterprise":
+        warnings.append("Private Enterprise deploy stops bundled Ollama and updates App without rebuilding GPUStack")
+    return errors, warnings
+
+
+def check_host_capacity(mode: str, *, enforce: bool) -> None:
+    total, available, swap_total = _memory_capacity()
+    docker_path = Path("/var/lib/docker")
+    disk = shutil.disk_usage(docker_path if docker_path.exists() else ROOT)
+    errors, warnings = assess_host_capacity(
+        mode=mode,
+        kernel_release=platform.release(),
+        total_memory=total,
+        available_memory=available,
+        swap_total=swap_total,
+        disk_available=disk.free,
+    )
+    for warning in warnings:
+        print(f"Preflight warning: {warning}")
+    if errors:
+        message = "; ".join(errors)
+        if enforce:
+            raise ValueError(message)
+        print(f"Preflight warning: {message}")
+
+
 def infra_services(mode: str) -> list[str]:
     common = ["mongodb", "minio", "qdrant", "integration-controller", "docling"]
     if mode == "local-simple":
@@ -163,6 +255,116 @@ def run(command: Sequence[str], *, dry_run: bool) -> None:
     subprocess.run(command, cwd=ROOT, check=True)
 
 
+def _run_best_effort(command: Sequence[str], *, env: dict[str, str] | None = None) -> bool:
+    print_command(command)
+    result = subprocess.run(command, cwd=ROOT, env=env, check=False)
+    return result.returncode == 0
+
+
+def _current_app_image(settings: dict[str, str], prefix: Sequence[str]) -> str:
+    container = subprocess.run(
+        [*prefix, "ps", "-q", "app"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if not container:
+        return ""
+    docker_command = shlex.split(settings.get("DOCKER_COMMAND", "docker"))
+    return subprocess.run(
+        [*docker_command, "inspect", "--format", "{{.Image}}", container],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def deploy_app(
+    settings: dict[str, str],
+    mode: str,
+    features: set[str],
+    *,
+    dry_run: bool,
+) -> None:
+    prefix = compose_prefix(settings, mode, features)
+    targets = ["app", "line-bridge"]
+    heavy_services = ["docling"]
+    if mode == "private-enterprise":
+        heavy_services.insert(0, "gpustack")
+    elif mode == "local-simple":
+        heavy_services.insert(0, "ollama")
+
+    legacy_stop = [*base_compose_prefix(settings), "stop", "ollama", "ollama-models"]
+    stop_heavy = [*prefix, "stop", *heavy_services]
+    update_app = [
+        *prefix,
+        "up",
+        "-d",
+        "--build",
+        "--no-deps",
+        "--force-recreate",
+        "--wait",
+        *targets,
+    ]
+    start_heavy = [*prefix, "up", "-d", "--no-build", "--wait", *heavy_services]
+    refresh_tls = [
+        *prefix,
+        "up",
+        "-d",
+        "--no-build",
+        "--no-deps",
+        "--force-recreate",
+        "--wait",
+        "tls-gateway",
+    ]
+
+    if dry_run:
+        if mode != "local-simple":
+            print_command(legacy_stop)
+        for command in (stop_heavy, update_app, start_heavy):
+            print_command(command)
+        if "tls" in features:
+            print_command(refresh_tls)
+        return
+
+    previous_image = _current_app_image(settings, prefix)
+    app_update_started = False
+    if mode != "local-simple":
+        _run_best_effort(legacy_stop)
+    run(stop_heavy, dry_run=False)
+    try:
+        check_host_capacity(mode, enforce=True)
+        app_update_started = True
+        run(update_app, dry_run=False)
+        run(start_heavy, dry_run=False)
+        if "tls" in features:
+            run(refresh_tls, dry_run=False)
+    except (ValueError, subprocess.CalledProcessError):
+        if app_update_started and previous_image:
+            print(f"Deployment failed; restoring previous App image {previous_image[:19]}…", file=sys.stderr)
+            rollback_env = os.environ.copy()
+            rollback_env["NEXORA_APP_IMAGE"] = previous_image
+            rollback = [
+                *prefix,
+                "up",
+                "-d",
+                "--no-build",
+                "--no-deps",
+                "--force-recreate",
+                "--wait",
+                *targets,
+            ]
+            if not _run_best_effort(rollback, env=rollback_env):
+                print("Automatic App rollback failed; operator action is required.", file=sys.stderr)
+        _run_best_effort(start_heavy)
+        if "tls" in features:
+            _run_best_effort(refresh_tls)
+        raise
+    print("App deployment passed health checks. Heavy runtimes were restored without rebuilding them.")
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(prog="nexora", description=__doc__)
     result.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -172,6 +374,8 @@ def parser() -> argparse.ArgumentParser:
     subparsers.add_parser("up")
     infra = subparsers.add_parser("infra")
     infra.add_argument("action", choices=["up"])
+    deploy = subparsers.add_parser("deploy")
+    deploy.add_argument("target", choices=["app"])
     subparsers.add_parser("ps")
     logs = subparsers.add_parser("logs")
     logs.add_argument("services", nargs="*")
@@ -191,11 +395,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         if mode not in MODES:
             raise ValueError(f"unsupported mode: {mode}")
         features = split_features(settings.get("FEATURES", ""))
+        if args.command == "deploy":
+            deploy_app(settings, mode, features, dry_run=args.dry_run)
+            return 0
         action = "infra-up" if args.command == "infra" else args.command
         services = getattr(args, "services", ())
         command = build_command(action, settings, mode, features, services)
         run(command, dry_run=args.dry_run)
         if args.command == "preflight" and not args.dry_run:
+            check_host_capacity(mode, enforce=False)
             print(f"Preflight passed for mode={mode}; Compose configuration is valid.")
             if mode == "private-enterprise":
                 print(
