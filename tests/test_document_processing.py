@@ -19,6 +19,10 @@ class NamedBytesIO(BytesIO):
     name = "sample.pdf"
 
 
+class NamedDocxIO(BytesIO):
+    name = "sample.docx"
+
+
 class StubParser(Parser):
     def __init__(self, name: str):
         self.name = name
@@ -604,6 +608,33 @@ async def test_docling_service_sends_encrypted_api_key(monkeypatch):
 
     assert pages[0].text == "protected text"
     assert HeaderCapturingSession.headers == {"X-Api-Key": "docling-secret"}
+
+
+@pytest.mark.asyncio
+async def test_docling_service_skips_ocr_for_office_documents(monkeypatch):
+    class FormCapturingSession(FakeHTTPSession):
+        form = None
+
+        def post(self, url, **kwargs):
+            self.__class__.form = kwargs["data"]
+            return super().post(url, **kwargs)
+
+    FormCapturingSession.payload = {"document": {"md_content": "office text"}}
+    monkeypatch.setattr(documentprocessing.aiohttp, "ClientSession", FormCapturingSession)
+    parser = documentprocessing.DoclingParser(
+        {
+            "execution_mode": "service",
+            "endpoint": "http://docling:5001",
+            "languages": ["th", "en"],
+        }
+    )
+
+    pages = [page async for page in parser.parse(NamedDocxIO(b"docx"))]
+    fields = {metadata["name"]: value for metadata, _headers, value in FormCapturingSession.form._fields}
+
+    assert pages[0].text == "office text"
+    assert fields["do_ocr"] == "false"
+    assert "ocr_lang" not in fields
 
 
 @pytest.mark.asyncio

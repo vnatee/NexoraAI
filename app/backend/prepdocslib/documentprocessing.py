@@ -483,15 +483,18 @@ class DoclingParser(Parser):
         content.seek(0)
         raw = content.read()
         filename = Path(getattr(content, "name", "document.pdf")).name
+        use_ocr = Path(filename).suffix.lower() in {
+            ".pdf", ".png", ".jpg", ".jpeg", ".tiff", ".bmp", ".heic"
+        }
 
         def request_form(output_format: str) -> aiohttp.FormData:
             form = aiohttp.FormData()
             form.add_field("files", raw, filename=filename)
             form.add_field("to_formats", output_format)
-            form.add_field("do_ocr", "true")
+            form.add_field("do_ocr", "true" if use_ocr else "false")
             form.add_field("do_table_structure", "true" if self.config.get("extract_tables", True) else "false")
             form.add_field("table_mode", "accurate" if self.config.get("extract_tables", True) else "fast")
-            for language in self.config.get("languages") or []:
+            for language in (self.config.get("languages") or []) if use_ocr else []:
                 if str(language).strip():
                     form.add_field("ocr_lang", str(language).strip())
             return form
