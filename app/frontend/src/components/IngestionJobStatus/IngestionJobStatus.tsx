@@ -24,14 +24,25 @@ const statusLabels: Record<JobStatus, string> = {
     failed: "Failed"
 };
 
-const formatTime = (value?: string | null) => value ? new Date(value).toLocaleString() : "—";
+const parseTimestamp = (value?: string | null) => {
+    if (!value) return null;
+    const explicitTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(value);
+    const timestamp = new Date(explicitTimezone ? value : `${value}Z`).getTime();
+    return Number.isFinite(timestamp) ? timestamp : null;
+};
+const formatTime = (value?: string | null) => {
+    const timestamp = parseTimestamp(value);
+    return timestamp === null ? "—" : new Date(timestamp).toLocaleString();
+};
 const formatDuration = (job: IngestionJob) => {
-    if (!job.started_at) return "";
-    const end = job.completed_at ? new Date(job.completed_at).getTime() : Date.now();
-    const seconds = Math.max(0, Math.round((end - new Date(job.started_at).getTime()) / 1000));
+    const start = parseTimestamp(job.started_at);
+    const end = job.completed_at ? parseTimestamp(job.completed_at) : Date.now();
+    if (start === null || end === null) return "";
+    const seconds = Math.max(0, Math.round((end - start) / 1000));
     if (seconds < 60) return `${seconds}s`;
     const minutes = Math.floor(seconds / 60);
-    return `${minutes}m ${seconds % 60}s`;
+    if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+    return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${seconds % 60}s`;
 };
 
 export function IngestionJobStatus({ scope, teamId = "", refreshKey = 0 }: Props) {

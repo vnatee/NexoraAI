@@ -1,5 +1,6 @@
 import asyncio
 from copy import deepcopy
+from datetime import datetime
 from io import BytesIO
 
 import pytest
@@ -133,12 +134,33 @@ def test_ingestion_job_lifecycle_retry_and_safe_serialization(monkeypatch):
     assert "storage_path" not in serialized
     assert "routing_context" not in serialized
     assert all(isinstance(stage["at"], str) for stage in serialized["stage_history"])
+    assert all(stage["at"].endswith("Z") for stage in serialized["stage_history"])
+    assert serialized["started_at"].endswith("Z")
+    assert serialized["completed_at"].endswith("Z")
 
     assert storage.restart_failed_ingestion_job(job["_id"], "another-owner") is None
     restarted = storage.restart_failed_ingestion_job(job["_id"], "owner-1")
     assert restarted["status"] == "uploaded"
     assert restarted["attempt"] == 2
     assert restarted["error"] is None
+
+
+def test_ingestion_job_serialization_marks_naive_mongo_timestamps_as_utc():
+    timestamp = datetime(2026, 11, 29, 0, 19, 25)
+    serialized = storage.serialize_ingestion_job(
+        {
+            "_id": "job-1",
+            "created_at": timestamp,
+            "updated_at": timestamp,
+            "started_at": timestamp,
+            "completed_at": timestamp,
+            "stage_history": [{"status": "indexed", "at": timestamp}],
+        }
+    )
+
+    assert serialized["started_at"] == "2026-11-29T00:19:25Z"
+    assert serialized["completed_at"] == "2026-11-29T00:19:25Z"
+    assert serialized["stage_history"][0]["at"] == "2026-11-29T00:19:25Z"
 
 
 def test_release_ingestion_job_requires_owner_worker_and_is_recoverable(monkeypatch):

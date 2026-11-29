@@ -7,7 +7,6 @@ from pymongo import ReturnDocument
 
 from mongo_table_connecters.mongo_connector import get_database
 
-
 db = get_database()
 collection = db["ingestion_jobs"]
 
@@ -18,6 +17,13 @@ ALL_STATUSES = ACTIVE_STATUSES | TERMINAL_STATUSES
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _iso_utc(value: datetime) -> str:
+    """Serialize MongoDB's naive UTC datetimes with an explicit timezone."""
+
+    normalized = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    return normalized.isoformat().replace("+00:00", "Z")
 
 
 def _safe_error(error: Exception) -> dict[str, str]:
@@ -339,14 +345,14 @@ def restart_failed_ingestion_job(job_id: str, owner_id: str) -> dict[str, Any] |
 def serialize_ingestion_job(item: dict[str, Any]) -> dict[str, Any]:
     timestamp_fields = {"created_at", "updated_at", "started_at", "completed_at"}
     serialized = {
-        key: (value.isoformat() if key in timestamp_fields and value else value)
+        key: (_iso_utc(value) if key in timestamp_fields and value else value)
         for key, value in item.items()
         if key not in {"owner_name", "storage_path", "routing_context", "data_group_ids", "worker_id", "lease_expires_at"}
     }
     serialized["stage_history"] = [
         {
             "status": str(stage.get("status") or ""),
-            "at": stage.get("at").isoformat() if stage.get("at") else None,
+            "at": _iso_utc(stage["at"]) if stage.get("at") else None,
         }
         for stage in item.get("stage_history") or []
     ]
