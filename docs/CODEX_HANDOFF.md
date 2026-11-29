@@ -3123,6 +3123,12 @@ audio is routed to managed transcription while the microphone remains a
 separate action. Selecting audio for an Agent with Audio disabled returns a
 clear configuration message instead of greying out audio files in the browser
 picker.
+The composer also keeps a visible audio state: **Transcribing audio**,
+**Transcript added to message**, or **Failed**. Send and additional attachment
+selection are blocked while transcription is running, and a failed/disabled
+audio selection blocks Send until it is removed. This prevents an Agent from
+receiving only a filename or user instruction before the transcript has been
+inserted into the editable message.
 
 Audio Usage Analytics records only operation, profile/provider/model, route
 type/gateway adapter, managed

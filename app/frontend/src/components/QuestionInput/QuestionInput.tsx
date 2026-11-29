@@ -35,6 +35,12 @@ type DocumentDraft = {
     error?: string;
 };
 
+type AudioDraft = {
+    file: File;
+    status: "transcribing" | "ready" | "failed";
+    error?: string;
+};
+
 interface Props {
     onSend: (
         question: string,
@@ -81,6 +87,8 @@ export const QuestionInput = ({
     const [documents, setDocuments] = useState<DocumentDraft[]>([]);
     const [attachmentError, setAttachmentError] = useState("");
     const [isPreparingDocuments, setIsPreparingDocuments] = useState(false);
+    const [isPreparingAudio, setIsPreparingAudio] = useState(false);
+    const [audioDraft, setAudioDraft] = useState<AudioDraft | null>(null);
     const [evidenceMatrix, setEvidenceMatrix] = useState(false);
     const [attachmentEvidenceScope, setAttachmentEvidenceScope] = useState<EvidenceMatrixOptions["attachmentEvidenceScope"]>("knowledge_only");
     const [audioAvailable, setAudioAvailable] = useState(false);
@@ -99,6 +107,8 @@ export const QuestionInput = ({
     useEffect(() => {
         conversationIdRef.current = conversationId;
         setDocuments([]);
+        setAudioDraft(null);
+        setIsPreparingAudio(false);
         setEvidenceMatrix(false);
         setAttachmentError("");
     }, [conversationId]);
@@ -174,7 +184,13 @@ export const QuestionInput = ({
     };
 
     const sendQuestion = async () => {
-        if (disabled || isPreparingDocuments || (!question.trim() && attachments.length === 0 && documents.length === 0)) {
+        if (
+            disabled ||
+            isPreparingDocuments ||
+            isPreparingAudio ||
+            audioDraft?.status === "failed" ||
+            (!question.trim() && attachments.length === 0 && documents.length === 0)
+        ) {
             return;
         }
         setAttachmentError("");
@@ -188,6 +204,7 @@ export const QuestionInput = ({
             });
             setAttachments([]);
             setDocuments([]);
+            setAudioDraft(null);
             setEvidenceMatrix(false);
             if (clearOnSend) setQuestion("");
             await sendResult;
@@ -236,11 +253,15 @@ export const QuestionInput = ({
             return;
         }
         if (audioFiles.length && !audioAvailable) {
-            setAttachmentError("Audio is disabled for this Agent. Select an Audio Profile, save the draft, and try again.");
+            const message = "Audio is disabled for this Agent. Select an Audio Profile, save the draft, and try again.";
+            setAudioDraft({ file: audioFiles[0], status: "failed", error: message });
+            setAttachmentError(message);
             return;
         }
         if (audioFiles.some(file => file.size > MAX_AUDIO_BYTES)) {
-            setAttachmentError("Audio files must be 25 MB or smaller.");
+            const message = "Audio files must be 25 MB or smaller.";
+            setAudioDraft({ file: audioFiles[0], status: "failed", error: message });
+            setAttachmentError(message);
             return;
         }
         if (documentFiles.length && !documentsAvailable) {
@@ -275,8 +296,23 @@ export const QuestionInput = ({
         try {
             if (audioFiles[0]) {
                 const handler = audioFileHandlerRef.current;
-                if (!handler) throw new Error("Audio transcription is not ready. Save the Agent and try again.");
-                await handler(audioFiles[0]);
+                setAudioDraft({ file: audioFiles[0], status: "transcribing" });
+                if (!handler) {
+                    const failure = new Error("Audio transcription is not ready. Save the Agent and try again.");
+                    setAudioDraft({ file: audioFiles[0], status: "failed", error: failure.message });
+                    throw failure;
+                }
+                setIsPreparingAudio(true);
+                try {
+                    await handler(audioFiles[0]);
+                    setAudioDraft({ file: audioFiles[0], status: "ready" });
+                } catch (error) {
+                    const message = error instanceof Error ? error.message : "Audio transcription failed";
+                    setAudioDraft({ file: audioFiles[0], status: "failed", error: message });
+                    throw error;
+                } finally {
+                    setIsPreparingAudio(false);
+                }
             }
             const newAttachments = await Promise.all(images.map(fileToAttachment));
             setAttachments(current => [...current, ...newAttachments]);
@@ -339,9 +375,15 @@ export const QuestionInput = ({
     };
 
     const disableRequiredAccessControl = requireLogin && !loggedIn;
-    const sendQuestionDisabled = disabled || isPreparingDocuments || (!question.trim() && attachments.length === 0 && documents.length === 0) || disableRequiredAccessControl;
+    const sendQuestionDisabled =
+        disabled ||
+        isPreparingDocuments ||
+        isPreparingAudio ||
+        audioDraft?.status === "failed" ||
+        (!question.trim() && attachments.length === 0 && documents.length === 0) ||
+        disableRequiredAccessControl;
     const attachmentControlDisabled =
-        disabled || isPreparingDocuments || disableRequiredAccessControl || (!documentsAvailable && !imagesAvailable && !audioAvailable);
+        disabled || isPreparingDocuments || isPreparingAudio || disableRequiredAccessControl || (!documentsAvailable && !imagesAvailable && !audioAvailable);
     const attachmentTooltip = attachmentControlDisabled
         ? attachmentDisabledReason || imageDisabledReason || "Attachments are not available for this agent."
         : audioAvailable && (documentsAvailable || imagesAvailable)
@@ -446,6 +488,33 @@ export const QuestionInput = ({
                     </div>
                 </>
             )}
+            {audioDraft && (
+                <div className={styles.documentList} aria-label="Audio transcription">
+                    <div className={styles.documentPreview}>
+                        <Document24Regular />
+                        <div className={styles.documentDetails}>
+                            <span title={audioDraft.file.name}>{audioDraft.file.name}</span>
+                            <small>
+                                {audioDraft.status === "transcribing" && "Transcribing audio…"}
+                                {audioDraft.status === "ready" && "Transcript added to message"}
+                                {audioDraft.status === "failed" && (audioDraft.error || "Audio transcription failed")}
+                            </small>
+                        </div>
+                        {audioDraft.status === "transcribing" && <Spinner size="tiny" />}
+                        <Button
+                            appearance="subtle"
+                            size="small"
+                            aria-label={`Remove ${audioDraft.file.name}`}
+                            disabled={audioDraft.status === "transcribing"}
+                            icon={<Dismiss16Regular />}
+                            onClick={() => {
+                                setAudioDraft(null);
+                                setAttachmentError("");
+                            }}
+                        />
+                    </div>
+                </div>
+            )}
             {attachmentError && <div className={styles.attachmentError} role="alert">{attachmentError}</div>}
             <Stack horizontal className={styles.questionInputContainer} style={{ background: disableRequiredAccessControl ? "#f2f2f2" : "white" }}>
                 <input
@@ -486,7 +555,7 @@ export const QuestionInput = ({
                     onCompositionEnd={handleCompositionEnd}
                 />
                 <div className={styles.questionInputButtonsContainer}>
-                    <Tooltip content={isPreparingDocuments ? "Preparing documents" : t("tooltips.submitQuestion")} relationship="label">
+                    <Tooltip content={isPreparingAudio ? "Transcribing audio" : isPreparingDocuments ? "Preparing documents" : t("tooltips.submitQuestion")} relationship="label">
                         <Button
                             size="large"
                             icon={isPreparingDocuments ? <Spinner size="tiny" /> : <Send28Filled primaryFill="rgba(225, 83, 13, 1)" />}
