@@ -24,6 +24,20 @@ def test_audio_profile_normalizes_openai_compatible_routes():
     assert profile["base_url"] == "http://speech-api:8000/v1"
     assert profile["transcription_path"] == "/audio/transcriptions"
     assert profile["speech_path"] == "/audio/speech"
+    assert profile["route_type"] == "direct"
+    assert profile["gateway_adapter"] == "generic_openai"
+
+
+def test_audio_profile_accepts_mulesoft_and_litellm_gateway_adapters():
+    mulesoft = audio_profiles.normalize_audio_profile(
+        profile_payload(route_type="enterprise_gateway", gateway_adapter="mulesoft")
+    )
+    litellm = audio_profiles.normalize_audio_profile(
+        profile_payload(route_type="enterprise_gateway", gateway_adapter="litellm")
+    )
+
+    assert mulesoft["gateway_adapter"] == "mulesoft"
+    assert litellm["gateway_adapter"] == "litellm"
 
 
 def test_audio_profile_encrypts_api_key_and_never_serializes_ciphertext(monkeypatch):
@@ -36,6 +50,24 @@ def test_audio_profile_encrypts_api_key_and_never_serializes_ciphertext(monkeypa
     assert public["has_api_key"] is True
     assert "api_key_ciphertext" not in public
     assert "api_key" not in public
+    assert public["auth_type"] == "bearer"
+
+
+def test_audio_profile_normalizes_mulesoft_client_headers(monkeypatch):
+    monkeypatch.setenv("APP_DATA_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    profile = audio_profiles.normalize_audio_profile(profile_payload(
+        route_type="enterprise_gateway",
+        gateway_adapter="mulesoft",
+        auth_type="client_credentials_headers",
+        credential_id="client-1",
+        client_id_header="x-client-id",
+        client_secret_header="x-client-secret",
+        api_key="secret-1",
+    ))
+
+    assert profile["credential_id"] == "client-1"
+    assert profile["client_id_header"] == "x-client-id"
+    assert audio_profiles.decrypt_audio_api_key(profile) == "secret-1"
 
 
 @pytest.mark.parametrize(
@@ -47,6 +79,10 @@ def test_audio_profile_encrypts_api_key_and_never_serializes_ciphertext(monkeypa
         ({"transcription_path": "/../admin"}, "parent traversal"),
         ({"supports_input": False, "supports_output": False}, "input, output"),
         ({"transcription_model": ""}, "Transcription model"),
+        ({"route_type": "fallback"}, "route"),
+        ({"route_type": "enterprise_gateway", "gateway_adapter": "unknown"}, "adapter"),
+        ({"auth_type": "client_credentials_headers"}, "Client ID"),
+        ({"auth_type": "api_key_header", "api_key_header": "bad header"}, "header names"),
     ],
 )
 def test_audio_profile_rejects_unsafe_or_incomplete_configuration(changes, message):

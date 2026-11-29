@@ -471,6 +471,7 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                         <ManagedAudioInput
                             updateQuestion={setInput}
                             getAccessToken={() => getToken(instance)}
+                            agentId={agent._id}
                             disabled={disabled || running}
                         />
                         <Tooltip title={mailMode === "live" ? "Save draft and run with live mail" : "Save draft and run with simulated mail"}>

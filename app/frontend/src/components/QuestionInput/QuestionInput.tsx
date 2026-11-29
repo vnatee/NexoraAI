@@ -462,7 +462,7 @@ export const QuestionInput = ({
                     </Tooltip>
                 </div>
                 {showSpeechInput && <SpeechInput updateQuestion={setQuestion} />}
-                <ManagedAudioInput updateQuestion={setQuestion} getAccessToken={getAccessToken} disabled={disableRequiredAccessControl} />
+                <ManagedAudioInput updateQuestion={setQuestion} getAccessToken={getAccessToken} agentId={agentId} disabled={disableRequiredAccessControl} />
             </Stack>
         </div>
     );

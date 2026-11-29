@@ -50,6 +50,8 @@ def record_audio_usage(
         "operation": operation,
         "profile": {"_id": str(profile.get("_id") or ""), "name": str(profile.get("name") or "")},
         "provider": str(profile.get("provider_type") or ""),
+        "route_type": str(profile.get("route_type") or "direct"),
+        "gateway_adapter": str(profile.get("gateway_adapter") or "generic_openai"),
         "model": str(
             profile.get("transcription_model") if operation == "transcription" else profile.get("speech_model")
         ),

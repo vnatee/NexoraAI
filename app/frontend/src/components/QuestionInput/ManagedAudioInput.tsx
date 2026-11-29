@@ -11,9 +11,10 @@ type AudioOption = {
     is_default: boolean;
 };
 
-export function ManagedAudioInput({ updateQuestion, getAccessToken, disabled = false }: {
+export function ManagedAudioInput({ updateQuestion, getAccessToken, agentId, disabled = false }: {
     updateQuestion: React.Dispatch<React.SetStateAction<string>>;
     getAccessToken?: () => Promise<string | undefined>;
+    agentId?: string;
     disabled?: boolean;
 }) {
     const [profile, setProfile] = useState<AudioOption | null>(null);
@@ -31,7 +32,7 @@ export function ManagedAudioInput({ updateQuestion, getAccessToken, disabled = f
             try {
                 const token = await getAccessToken?.();
                 if (!token) return;
-                const options = await get_audio_options(token) as AudioOption[];
+                const options = await get_audio_options(token, agentId) as AudioOption[];
                 const selected = options.find(item => item.is_default && item.supports_input) ?? null;
                 if (active) setProfile(selected);
             } catch {
@@ -43,7 +44,7 @@ export function ManagedAudioInput({ updateQuestion, getAccessToken, disabled = f
             recorder.current?.stop();
             stream.current?.getTracks().forEach(track => track.stop());
         };
-    }, [getAccessToken]);
+    }, [getAccessToken, agentId]);
 
     const submit = async (blob: Blob) => {
         if (!profile) return;
@@ -54,7 +55,7 @@ export function ManagedAudioInput({ updateQuestion, getAccessToken, disabled = f
             if (!token) throw new Error("Authentication is required");
             const mimeType = blob.type.split(";", 1)[0] || "audio/webm";
             const extension = mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "m4a" : "webm";
-            const result = await transcribeAudioApi(new File([blob], `recording.${extension}`, { type: mimeType }), profile.profile_id, token);
+            const result = await transcribeAudioApi(new File([blob], `recording.${extension}`, { type: mimeType }), profile.profile_id, token, agentId);
             updateQuestion(current => current ? `${current.trim()} ${result.text}` : result.text);
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : "Audio transcription failed");

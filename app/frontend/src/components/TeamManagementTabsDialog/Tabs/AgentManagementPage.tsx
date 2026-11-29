@@ -68,6 +68,7 @@ import {
     MessagingConnection,
     MessagingBindingData,
     IntegrationConnectionSummary,
+    get_audio_options,
     publish_agent_revision
 } from "../../../api";
 import { getToken } from "../../../authConfig";
@@ -870,6 +871,7 @@ export function AgentDialog({
     }, [open]);
 
     const [llmProfiles, setLlmProfiles] = useState<LLMProfile[]>([]);
+    const [audioProfiles, setAudioProfiles] = useState<Array<{ profile_id: string; name: string; supports_input: boolean; supports_output: boolean }>>([]);
     const [mcpServers, setMcpServers] = useState<ManagedMCPServer[]>([]);
     const [webSearchConnections, setWebSearchConnections] = useState<IntegrationConnectionSummary[]>([]);
     const [webSearchConfigured, setWebSearchConfigured] = useState(false);
@@ -885,6 +887,14 @@ export function AgentDialog({
             })
             .catch(error => console.error("load LLM profiles failed", error));
     }, [open]);
+
+    useEffect(() => {
+        if (!open) return;
+        getToken(instance)
+            .then(token => token ? get_audio_options(token) : [])
+            .then(setAudioProfiles)
+            .catch(error => console.error("load Audio Profiles failed", error));
+    }, [open, instance]);
 
     useEffect(() => {
         if (!open) return;
@@ -924,6 +934,7 @@ export function AgentDialog({
         max_search_results: 2,
         max_tokens: 1024,
         llm_profile_id: "system",
+        audio_profile_id: "system",
         runtime: "legacy",
         image_input_enabled: false,
         document_attachments_enabled: true,
@@ -1122,6 +1133,7 @@ export function AgentDialog({
             setConfig({
                 ...agentConfig,
                 llm_profile_id: agentConfig.llm_profile_id ?? "system",
+                audio_profile_id: agentConfig.audio_profile_id ?? "system",
                 runtime: agentConfig.runtime ?? "legacy",
                 image_input_enabled: agentConfig.image_input_enabled ?? false,
                 document_attachments_enabled: agentConfig.document_attachments_enabled ?? true,
@@ -1145,6 +1157,7 @@ export function AgentDialog({
                 max_search_results: 2,
                 max_tokens: 1024,
                 llm_profile_id: "system",
+                audio_profile_id: "system",
                 runtime: "legacy",
                 image_input_enabled: false,
                 document_attachments_enabled: true,
@@ -1287,6 +1300,23 @@ export function AgentDialog({
                                             {profile.label} — {profile.model} ({profile.provider})
                                             {profile.supportsVision ? " · Vision" : ""}
                                             {profile.supportsTools ? " · Tools" : ""}
+                                        </MenuItem>
+                                    ))}
+                                </TextField>
+                                <TextField
+                                    select
+                                    label="Audio Profile"
+                                    disabled={isFieldDisabled}
+                                    value={config.audio_profile_id ?? "system"}
+                                    onChange={event => setConfig({ ...config, audio_profile_id: event.target.value })}
+                                    helperText="System default follows the server routing policy; a specific profile stays assigned to this Agent"
+                                >
+                                    <MenuItem value="system">System default</MenuItem>
+                                    {audioProfiles.map(profile => (
+                                        <MenuItem key={profile.profile_id} value={profile.profile_id}>
+                                            {profile.name}
+                                            {profile.supports_input ? " · Speech to text" : ""}
+                                            {profile.supports_output ? " · Text to speech" : ""}
                                         </MenuItem>
                                     ))}
                                 </TextField>

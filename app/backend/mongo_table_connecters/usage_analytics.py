@@ -589,7 +589,7 @@ def audio_usage_csv(query: dict[str, Any]) -> str:
     fields = [
         "timestamp", "usage_event_id", "operation", "team_id", "team_name",
         "user_id", "user_name", "agent_id", "agent_name", "profile_id",
-        "profile_name", "provider", "model", "audio_seconds", "characters",
+        "profile_name", "provider", "route_type", "gateway_adapter", "model", "audio_seconds", "characters",
         "input_bytes", "output_bytes", "latency_ms", "pricing_status",
         "estimated_cost_usd", "pricing_basis", "unit_price", "currency",
     ]
@@ -615,6 +615,8 @@ def audio_usage_csv(query: dict[str, Any]) -> str:
             "profile_id": profile.get("_id"),
             "profile_name": profile.get("name"),
             "provider": record.get("provider"),
+            "route_type": record.get("route_type"),
+            "gateway_adapter": record.get("gateway_adapter"),
             "model": record.get("model"),
             "audio_seconds": record.get("audio_seconds"),
             "characters": record.get("characters"),

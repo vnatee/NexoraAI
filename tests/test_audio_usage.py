@@ -20,6 +20,8 @@ def test_transcription_usage_cost_is_snapshotted_without_content(monkeypatch):
             "provider_type": "openai_compatible",
             "transcription_model": "whisper-large-v3",
             "transcription_price_per_minute_usd": 0.006,
+            "route_type": "enterprise_gateway",
+            "gateway_adapter": "mulesoft",
         },
         user={"_id": "user-1", "email": "user@example.test"},
         audio_seconds=90,
@@ -28,6 +30,8 @@ def test_transcription_usage_cost_is_snapshotted_without_content(monkeypatch):
     )
     assert item["pricing"]["estimated_cost_usd"] == 0.009
     assert item["user"] == {"_id": "user-1", "name": "user@example.test"}
+    assert item["route_type"] == "enterprise_gateway"
+    assert item["gateway_adapter"] == "mulesoft"
     assert "text" not in item
     assert "content" not in item
 

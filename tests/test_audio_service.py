@@ -95,6 +95,34 @@ async def test_transcription_error_does_not_expose_provider_body(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_transcription_supports_client_credential_headers(monkeypatch):
+    captured = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        captured["client_id"] = request.headers.get("x-client-id")
+        captured["client_secret"] = request.headers.get("x-client-secret")
+        return httpx.Response(200, json={"text": "hello"})
+
+    profile = audio_profile(
+        monkeypatch,
+        auth_type="client_credentials_headers",
+        credential_id="client-1",
+        client_id_header="x-client-id",
+        client_secret_header="x-client-secret",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        await transcribe_audio(
+            profile,
+            filename="voice.wav",
+            content_type="audio/wav",
+            content=wav_bytes(),
+            client=client,
+        )
+
+    assert captured == {"client_id": "client-1", "client_secret": "private-key"}
+
+
+@pytest.mark.asyncio
 async def test_speech_uses_openai_compatible_contract(monkeypatch):
     captured = {}
 

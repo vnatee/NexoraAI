@@ -1,14 +1,21 @@
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
 from core.provider_secrets import decrypt_provider_secret, encrypt_provider_secret
+from mongo_table_connecters.audio_routing_settings import (
+    normalize_gateway_adapter,
+    normalize_route_type,
+)
 from mongo_table_connecters.mongo_connector import get_database
 
 collection = get_database()["audio_profiles"]
+AUTH_TYPES = {"none", "bearer", "api_key_header", "client_credentials_headers"}
+HEADER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$")
 
 
 def _non_negative_price(value: object, label: str) -> float | None:
@@ -42,6 +49,13 @@ def _safe_path(value: object, default: str) -> str:
     return path
 
 
+def _safe_header_name(value: object, default: str) -> str:
+    header = str(value or default).strip()
+    if not HEADER_NAME.fullmatch(header):
+        raise ValueError("Audio authentication header names may contain only letters, numbers, hyphens, and underscores")
+    return header
+
+
 def normalize_audio_profile(payload: object, existing: dict[str, Any] | None = None) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("Audio profile payload must be an object")
@@ -56,6 +70,10 @@ def normalize_audio_profile(payload: object, existing: dict[str, Any] | None = N
     supports_output = payload.get("supports_output", current.get("supports_output", True)) is not False
     if not supports_input and not supports_output:
         raise ValueError("Audio profile must support input, output, or both")
+    route_type = normalize_route_type(payload.get("route_type", current.get("route_type")))
+    gateway_adapter = normalize_gateway_adapter(
+        payload.get("gateway_adapter", current.get("gateway_adapter")), route_type
+    )
 
     transcription_model = str(
         payload.get("transcription_model") or current.get("transcription_model") or ""
@@ -71,10 +89,33 @@ def normalize_audio_profile(payload: object, existing: dict[str, Any] | None = N
         api_key_ciphertext = None
     elif str(payload.get("api_key") or "").strip():
         api_key_ciphertext = encrypt_provider_secret(str(payload["api_key"]).strip())
+    auth_type = str(
+        payload.get("auth_type")
+        or current.get("auth_type")
+        or ("bearer" if api_key_ciphertext else "none")
+    ).strip().lower()
+    if auth_type not in AUTH_TYPES:
+        raise ValueError("Audio authentication must be none, bearer, api_key_header, or client_credentials_headers")
+    credential_id = str(payload.get("credential_id", current.get("credential_id") or "")).strip()[:500]
+    if auth_type == "client_credentials_headers" and not credential_id:
+        raise ValueError("Client ID is required for client credential headers")
+    api_key_header = _safe_header_name(
+        payload.get("api_key_header", current.get("api_key_header")), "X-API-Key"
+    )
+    client_id_header = _safe_header_name(
+        payload.get("client_id_header", current.get("client_id_header")), "client_id"
+    )
+    client_secret_header = _safe_header_name(
+        payload.get("client_secret_header", current.get("client_secret_header")), "client_secret"
+    )
+    if auth_type != "none" and not api_key_ciphertext:
+        raise ValueError("A secret is required for the selected Audio authentication")
 
     return {
         "name": name,
         "provider_type": provider_type,
+        "route_type": route_type,
+        "gateway_adapter": gateway_adapter,
         "base_url": _safe_base_url(payload.get("base_url") or current.get("base_url")),
         "transcription_path": _safe_path(
             payload.get("transcription_path") or current.get("transcription_path"),
@@ -105,16 +146,25 @@ def normalize_audio_profile(payload: object, existing: dict[str, Any] | None = N
         "supports_output": supports_output,
         "enabled": payload.get("enabled", current.get("enabled", True)) is not False,
         "is_default": payload.get("is_default", current.get("is_default", False)) is True,
+        "auth_type": auth_type,
+        "credential_id": credential_id if auth_type == "client_credentials_headers" else "",
+        "api_key_header": api_key_header,
+        "client_id_header": client_id_header,
+        "client_secret_header": client_secret_header,
         "api_key_ciphertext": api_key_ciphertext,
     }
 
 
 def serialize_audio_profile(profile: dict[str, Any]) -> dict[str, Any]:
-    return {
+    public = {
         key: value.isoformat() if isinstance(value, datetime) else value
         for key, value in profile.items()
         if key != "api_key_ciphertext"
-    } | {"has_api_key": bool(profile.get("api_key_ciphertext"))}
+    }
+    public.setdefault("route_type", "direct")
+    public.setdefault("gateway_adapter", "generic_openai")
+    public.setdefault("auth_type", "bearer" if profile.get("api_key_ciphertext") else "none")
+    return public | {"has_api_key": bool(profile.get("api_key_ciphertext"))}
 
 
 def decrypt_audio_api_key(profile: dict[str, Any]) -> str:

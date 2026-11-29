@@ -3070,14 +3070,30 @@ boundary accepts external gateways or local speech servers and does not depend
 on the LLM provider implementation, leaving the planned LiteLLM migration open.
 
 Authenticated Chat and Agent Playground inputs show record and audio-upload
-controls only when an enabled Default profile supports transcription. Supported
+controls only when an eligible Default or Agent-assigned profile supports
+transcription. Agents can use the System default or a specific Audio Profile;
+the backend enforces that assignment instead of trusting a browser-supplied
+profile ID. Supported
 inputs are MP3, M4A/MP4, OGG, WAV, and WebM, limited to 25 MB and checked by
 declared type, extension, and file signature. The transcription is inserted
 into the editable message; it is not sent automatically. The backend also has
 an authenticated text-to-speech endpoint, but the response playback control is
 not yet exposed in the UI.
 
-Audio Usage Analytics records only operation, profile/provider/model, managed
+Audio routing is now a system policy with **Direct or Enterprise Gateway**,
+**Enterprise Gateway required**, and **Direct only** modes. Each profile is
+marked Direct or Enterprise Gateway and may identify Generic OpenAI-compatible,
+MuleSoft, or LiteLLM as its adapter. Runtime checks the policy server-side and
+does not automatically fall back from private models to cloud models. The
+provider contract remains OpenAI-compatible, so MuleSoft can proxy the audio
+API now and LiteLLM can be introduced later without changing Agent config.
+Authentication supports private-network/no-auth, Bearer, custom API-key header,
+and encrypted client-ID/client-secret headers. A System Admin can upload an
+audio sample from an Audio Profile card to test the complete transcription
+route; the response transcript is not returned to the management UI or stored.
+
+Audio Usage Analytics records only operation, profile/provider/model, route
+type/gateway adapter, managed
 User/Team/Agent identifiers, duration when reported by the provider, character
 count, byte counts, latency, and a price snapshot. It never stores audio,
 transcripts, prompts, responses, API keys, or provider error bodies. The Usage
@@ -3085,10 +3101,11 @@ Analytics UI includes an Audio tab and a content-free raw Audio CSV export.
 Transcription calls whose compatible provider does not report duration remain
 explicitly unpriced rather than estimating an inaccurate duration.
 
-Focused audio, usage, and speech regression validation passes (`34 passed`,
-`105 deselected`). TypeScript checking and the memory-safe production build
-pass. The regular source-map build was killed during chunk rendering by local
-memory pressure, consistent with the documented build constraint. Live browser
-acceptance against a real STT/TTS service remains outstanding, as do per-Agent
-Audio Profile overrides, response playback, LINE/audio-channel handling, and
-audio attachments in conversation history.
+Focused Audio routing, profile, usage, Agent assignment, and speech regression
+validation passes (`31 passed`). TypeScript checking and the memory-safe
+production build pass. The broader service-free regression excluding the two
+environment-dependent application suites reaches `1144 passed`, `1 deselected`,
+with the same `7 failed` stale `businessMetadata`/search-field expectations
+recorded before this slice. Live browser acceptance against real GPUStack and
+MuleSoft routes remains outstanding, as do response playback,
+LINE/audio-channel handling, and audio attachments in conversation history.

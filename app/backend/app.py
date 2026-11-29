@@ -414,6 +414,11 @@ from mongo_table_connecters.audio_profiles import (
     save_audio_profile,
     serialize_audio_profile,
 )
+from mongo_table_connecters.audio_routing_settings import (
+    audio_profile_allowed,
+    get_audio_routing_settings,
+    save_audio_routing_settings,
+)
 from mongo_table_connecters.audio_usage import ensure_audio_usage_indexes, record_audio_usage
 from core.knowledge_store import (
     AzureKnowledgeObjectStore,
@@ -713,6 +718,13 @@ def _validate_agent_model_config(config: object) -> dict[str, Any]:
     profiles: dict[str, LLMProfile] = current_app.config[CONFIG_LLM_PROFILES]
     if profile_id not in profiles:
         raise ValueError(f"Unknown LLM profile '{profile_id}'")
+    audio_profile_id = str(config.get("audio_profile_id") or "system").strip()
+    if audio_profile_id != "system":
+        audio_profile = get_audio_profile(audio_profile_id)
+        if not audio_profile or audio_profile.get("enabled") is False:
+            raise ValueError(f"Unknown or disabled Audio Profile '{audio_profile_id}'")
+        if not audio_profile_allowed(audio_profile):
+            raise ValueError("The selected Audio Profile is blocked by the system routing policy")
     runtime = str(config.get("runtime") or "legacy").strip().lower()
     if runtime not in ("legacy", "langgraph"):
         raise ValueError("Agent runtime must be 'legacy' or 'langgraph'")
@@ -791,6 +803,7 @@ def _validate_agent_model_config(config: object) -> dict[str, Any]:
     return {
         **config,
         "llm_profile_id": profile_id,
+        "audio_profile_id": audio_profile_id,
         "runtime": runtime,
         "image_input_enabled": image_input_enabled,
         "document_attachments_enabled": config.get("document_attachments_enabled", True) is not False,
@@ -8084,7 +8097,32 @@ async def remove_messaging_binding(auth_claims: dict[str, Any]):
 @authenticated
 async def audio_profiles(auth_claims: dict[str, Any]):
     _require_system_admin(auth_claims)
-    return jsonify([serialize_audio_profile(item) for item in list_audio_profiles()])
+    settings = get_audio_routing_settings()
+    return jsonify([
+        {**serialize_audio_profile(item), "policy_allowed": audio_profile_allowed(item, settings)}
+        for item in list_audio_profiles()
+    ])
+
+
+@bp.get("/audio/routing")
+@authenticated
+async def audio_routing(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    return jsonify(get_audio_routing_settings())
+
+
+@bp.post("/audio/routing/save")
+@authenticated
+async def save_managed_audio_routing(auth_claims: dict[str, Any]):
+    actor = _require_system_admin(auth_claims)
+    try:
+        saved = save_audio_routing_settings(
+            await request.get_json() or {},
+            actor_id=str(actor.get("_id") or auth_claims.get("application_user_id") or ""),
+        )
+        return jsonify(saved)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @bp.get("/audio/options")
@@ -8093,6 +8131,15 @@ async def audio_options(auth_claims: dict[str, Any]):
     user = _application_user_for_claims(auth_claims)
     if not user or user.get("active", True) is False:
         abort(403)
+    settings = get_audio_routing_settings()
+    requested_agent_id = str(request.args.get("agent_id") or "").strip()
+    configured_profile_id = "system"
+    if requested_agent_id:
+        _require_agent_audio_access(auth_claims, requested_agent_id)
+        agent = get_agent_by_id(requested_agent_id)
+        if not agent:
+            return jsonify({"error": "Agent not found"}), 404
+        configured_profile_id = str((agent.get("config") or {}).get("audio_profile_id") or "system")
     return jsonify([
         {
             "profile_id": str(item.get("_id") or ""),
@@ -8100,10 +8147,14 @@ async def audio_options(auth_claims: dict[str, Any]):
             "supports_input": item.get("supports_input") is not False,
             "supports_output": item.get("supports_output") is not False,
             "voice": str(item.get("voice") or ""),
-            "is_default": item.get("is_default") is True,
+            "is_default": (
+                str(item.get("_id") or "") == configured_profile_id
+                if configured_profile_id != "system"
+                else item.get("is_default") is True
+            ),
         }
         for item in sorted(list_audio_profiles(), key=lambda value: (value.get("is_default") is not True, str(value.get("name") or "")))
-        if item.get("enabled") is not False
+        if item.get("enabled") is not False and audio_profile_allowed(item, settings)
     ])
 
 
@@ -8118,6 +8169,10 @@ async def save_managed_audio_profile(auth_claims: dict[str, Any]):
         if profile_id and not existing:
             return jsonify({"error": "Audio profile not found"}), 404
         normalized = normalize_audio_profile(body, existing)
+        if normalized.get("is_default") is True and not audio_profile_allowed(
+            normalized, get_audio_routing_settings()
+        ):
+            raise ValueError("The default Audio Profile must comply with the current routing policy")
         duplicate = next(
             (
                 item
@@ -8145,22 +8200,11 @@ async def remove_audio_profile(auth_claims: dict[str, Any]):
     return jsonify({"message": "Audio profile deleted"})
 
 
-def _enabled_audio_profile(profile_id: object, capability: str) -> dict[str, Any]:
-    profile = get_audio_profile(str(profile_id or ""))
-    if not profile or profile.get("enabled") is False:
-        raise AudioServiceError("The selected audio profile is not available")
-    if profile.get(capability) is False:
-        raise AudioServiceError("The selected audio profile does not support this operation")
-    return profile
-
-
-@bp.post("/audio/transcriptions")
+@bp.post("/audio/profiles/test-transcription")
 @authenticated
-async def create_audio_transcription(auth_claims: dict[str, Any]):
+async def test_managed_audio_profile(auth_claims: dict[str, Any]):
+    user = _require_system_admin(auth_claims)
     try:
-        user = _application_user_for_claims(auth_claims)
-        if not user or user.get("active", True) is False:
-            abort(403)
         form = await request.form
         files = await request.files
         audio_file = files.get("file")
@@ -8186,6 +8230,110 @@ async def create_audio_transcription(auth_claims: dict[str, Any]):
             input_bytes=result["input_bytes"],
             latency_ms=result["latency_ms"],
         )
+        return jsonify({
+            "message": "Audio transcription test passed",
+            "model": result["model"],
+            "latency_ms": result["latency_ms"],
+        })
+    except AudioServiceError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+def _enabled_audio_profile(profile_id: object, capability: str) -> dict[str, Any]:
+    profile = get_audio_profile(str(profile_id or ""))
+    if not profile or profile.get("enabled") is False:
+        raise AudioServiceError("The selected audio profile is not available")
+    if profile.get(capability) is False:
+        raise AudioServiceError("The selected audio profile does not support this operation")
+    if not audio_profile_allowed(profile):
+        raise AudioServiceError("The selected audio profile is blocked by the system routing policy")
+    return profile
+
+
+def _agent_audio_profile(profile_id: object, agent_id: object, capability: str) -> dict[str, Any]:
+    requested_profile_id = str(profile_id or "").strip()
+    configured_profile_id = "system"
+    resolved_agent_id = str(agent_id or "").strip()
+    if resolved_agent_id:
+        agent = get_agent_by_id(resolved_agent_id)
+        if not agent:
+            raise AudioServiceError("Agent not found")
+        configured_profile_id = str((agent.get("config") or {}).get("audio_profile_id") or "system")
+    if configured_profile_id != "system":
+        if requested_profile_id and requested_profile_id != configured_profile_id:
+            raise AudioServiceError("The selected Audio Profile is not assigned to this Agent")
+        return _enabled_audio_profile(configured_profile_id, capability)
+    default_profile = next(
+        (
+            item for item in list_audio_profiles()
+            if item.get("is_default") is True
+            and item.get("enabled") is not False
+            and audio_profile_allowed(item)
+        ),
+        None,
+    )
+    if not default_profile:
+        raise AudioServiceError("No eligible default Audio Profile is configured")
+    if requested_profile_id and requested_profile_id != str(default_profile.get("_id") or ""):
+        raise AudioServiceError("The selected Audio Profile is not the system default")
+    return _enabled_audio_profile(default_profile.get("_id"), capability)
+
+
+def _require_agent_audio_access(auth_claims: dict[str, Any], agent_id: str) -> None:
+    if not agent_id:
+        return
+    user = _application_user_for_claims(auth_claims)
+    if not user or user.get("active", True) is False:
+        abort(403)
+    if user.get("is_sys_admin") is True:
+        return
+    team = get_team_by_agent_id(agent_id)
+    allowed_team_ids = {
+        str(item.get("_id") or "") for item in (get_team_by_user_id(str(user.get("_id") or "")) or [])
+    }
+    if not team or str(team.get("_id") or "") not in allowed_team_ids:
+        abort(403)
+
+
+@bp.post("/audio/transcriptions")
+@authenticated
+async def create_audio_transcription(auth_claims: dict[str, Any]):
+    try:
+        user = _application_user_for_claims(auth_claims)
+        if not user or user.get("active", True) is False:
+            abort(403)
+        form = await request.form
+        files = await request.files
+        audio_file = files.get("file")
+        if audio_file is None:
+            raise AudioServiceError("An audio file is required")
+        agent_id = str(form.get("agent_id") or "").strip()
+        _require_agent_audio_access(auth_claims, agent_id)
+        profile = _agent_audio_profile(form.get("profile_id"), agent_id, "supports_input")
+        agent = get_agent_by_id(agent_id) if agent_id else None
+        team = get_team_by_agent_id(agent_id) if agent_id else None
+        content = audio_file.read()
+        if hasattr(content, "__await__"):
+            content = await content
+        result = await transcribe_audio(
+            profile,
+            filename=audio_file.filename or "audio",
+            content_type=audio_file.content_type or "application/octet-stream",
+            content=content,
+            language=str(form.get("language") or ""),
+        )
+        await asyncio.to_thread(
+            record_audio_usage,
+            operation="transcription",
+            profile=profile,
+            user=user,
+            team=team,
+            agent_id=agent_id,
+            agent_name=str((agent or {}).get("agent_name") or ""),
+            audio_seconds=result["audio_seconds"],
+            input_bytes=result["input_bytes"],
+            latency_ms=result["latency_ms"],
+        )
         return jsonify(result)
     except AudioServiceError as exc:
         return jsonify({"error": str(exc)}), 400
@@ -8201,7 +8349,11 @@ async def create_audio_speech(auth_claims: dict[str, Any]):
         body = await request.get_json()
         if not isinstance(body, dict):
             raise AudioServiceError("A JSON request body is required")
-        profile = _enabled_audio_profile(body.get("profile_id"), "supports_output")
+        agent_id = str(body.get("agent_id") or "").strip()
+        _require_agent_audio_access(auth_claims, agent_id)
+        profile = _agent_audio_profile(body.get("profile_id"), agent_id, "supports_output")
+        agent = get_agent_by_id(agent_id) if agent_id else None
+        team = get_team_by_agent_id(agent_id) if agent_id else None
         result = await synthesize_speech(
             profile,
             text=str(body.get("text") or ""),
@@ -8213,6 +8365,9 @@ async def create_audio_speech(auth_claims: dict[str, Any]):
             operation="speech",
             profile=profile,
             user=user,
+            team=team,
+            agent_id=agent_id,
+            agent_name=str((agent or {}).get("agent_name") or ""),
             characters=result["characters"],
             output_bytes=result["output_bytes"],
             latency_ms=result["latency_ms"],

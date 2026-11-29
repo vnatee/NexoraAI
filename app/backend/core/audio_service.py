@@ -54,7 +54,17 @@ def validate_audio_input(filename: object, content_type: object, content: bytes)
 
 def _headers(profile: dict[str, Any]) -> dict[str, str]:
     api_key = decrypt_audio_api_key(profile)
-    return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    auth_type = str(profile.get("auth_type") or ("bearer" if api_key else "none"))
+    if auth_type == "none" or not api_key:
+        return {}
+    if auth_type == "api_key_header":
+        return {str(profile.get("api_key_header") or "X-API-Key"): api_key}
+    if auth_type == "client_credentials_headers":
+        return {
+            str(profile.get("client_id_header") or "client_id"): str(profile.get("credential_id") or ""),
+            str(profile.get("client_secret_header") or "client_secret"): api_key,
+        }
+    return {"Authorization": f"Bearer {api_key}"}
 
 
 def _url(profile: dict[str, Any], path_field: str) -> str:

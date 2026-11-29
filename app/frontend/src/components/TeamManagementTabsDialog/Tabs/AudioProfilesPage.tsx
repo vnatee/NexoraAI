@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import AddIcon from "@mui/icons-material/Add";
 import DeleteIcon from "@mui/icons-material/Delete";
 import EditIcon from "@mui/icons-material/Edit";
 import GraphicEqIcon from "@mui/icons-material/GraphicEq";
+import ScienceIcon from "@mui/icons-material/Science";
 import {
     Alert,
     Avatar,
@@ -24,7 +25,7 @@ import {
 } from "@mui/material";
 import { useMsal } from "@azure/msal-react";
 
-import { delete_audio_profile, get_audio_profiles, save_audio_profile } from "../../../api/api";
+import { delete_audio_profile, get_audio_profiles, get_audio_routing, save_audio_profile, save_audio_routing, test_audio_profile } from "../../../api/api";
 import { getToken } from "../../../authConfig";
 import { useNotification } from "../../../utill/NotificationProvider";
 
@@ -32,6 +33,13 @@ interface AudioProfile {
     _id: string;
     name: string;
     provider_type: "openai_compatible";
+    route_type: "direct" | "enterprise_gateway";
+    gateway_adapter: "generic_openai" | "mulesoft" | "litellm";
+    auth_type: "none" | "bearer" | "api_key_header" | "client_credentials_headers";
+    credential_id?: string;
+    api_key_header?: string;
+    client_id_header?: string;
+    client_secret_header?: string;
     base_url: string;
     transcription_path: string;
     speech_path: string;
@@ -43,6 +51,7 @@ interface AudioProfile {
     enabled: boolean;
     is_default: boolean;
     has_api_key: boolean;
+    policy_allowed: boolean;
     transcription_price_per_minute_usd?: number | null;
     speech_price_per_1m_characters_usd?: number | null;
 }
@@ -51,11 +60,19 @@ export function AudioProfilesPage() {
     const client = useMsal().instance;
     const { showNotification } = useNotification();
     const [profiles, setProfiles] = useState<AudioProfile[]>([]);
+    const [routingMode, setRoutingMode] = useState("allow_direct");
     const [editing, setEditing] = useState<AudioProfile | null>(null);
     const [dialogOpen, setDialogOpen] = useState(false);
+    const [testing, setTesting] = useState(false);
+    const testTarget = useRef<AudioProfile | null>(null);
+    const testInput = useRef<HTMLInputElement | null>(null);
     const load = async (token?: string) => {
         const resolved = token ?? await getToken(client);
-        if (resolved) setProfiles(await get_audio_profiles(resolved));
+        if (resolved) {
+            const [nextProfiles, routing] = await Promise.all([get_audio_profiles(resolved), get_audio_routing(resolved)]);
+            setProfiles(nextProfiles);
+            setRoutingMode(routing.mode || "allow_direct");
+        }
     };
     useEffect(() => { load().catch(error => showNotification(error.message, "error")); }, []);
 
@@ -63,7 +80,48 @@ export function AudioProfilesPage() {
         <Typography variant="h6">Audio profiles</Typography>
         <Typography variant="body2" color="text.secondary">System-wide speech-to-text and text-to-speech services used by Chat and Agent Playground.</Typography>
         <Alert severity="info" sx={{ my: 2 }}>OpenAI-compatible speech endpoints work with external gateways and local speech servers. API keys are encrypted. Audio and transcripts are not stored in Usage Analytics.</Alert>
+        <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
+            <Typography fontWeight={700}>System routing policy</Typography>
+            <Typography variant="body2" color="text.secondary" mb={1}>Applied by the server to Chat, Playground, and API calls. There is no automatic fallback from private models to cloud models.</Typography>
+            <TextField select size="small" label="Allowed route" value={routingMode} sx={{ minWidth: 280 }} onChange={async event => {
+                const previous = routingMode;
+                const next = event.target.value;
+                setRoutingMode(next);
+                try {
+                    const token = await getToken(client);
+                    if (!token) return;
+                    await save_audio_routing(next, token);
+                    await load(token);
+                    showNotification("Audio routing policy saved", "success");
+                } catch (error) {
+                    setRoutingMode(previous);
+                    showNotification(error instanceof Error ? error.message : "Save failed", "error");
+                }
+            }}>
+                <MenuItem value="allow_direct">Direct or Enterprise Gateway</MenuItem>
+                <MenuItem value="gateway_required">Enterprise Gateway required</MenuItem>
+                <MenuItem value="direct_only">Direct providers only</MenuItem>
+            </TextField>
+        </Paper>
         <Button variant="contained" startIcon={<AddIcon />} onClick={() => { setEditing(null); setDialogOpen(true); }}>Add Audio Profile</Button>
+        <input ref={testInput} hidden type="file" accept="audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm" onChange={async event => {
+            const file = event.target.files?.[0];
+            const profile = testTarget.current;
+            event.target.value = "";
+            if (!file || !profile) return;
+            setTesting(true);
+            try {
+                const token = await getToken(client);
+                if (!token) return;
+                const result = await test_audio_profile(file, profile._id, token);
+                showNotification(`${result.message} · ${result.model} · ${result.latency_ms} ms`, "success");
+            } catch (error) {
+                showNotification(error instanceof Error ? error.message : "Audio Profile test failed", "error");
+            } finally {
+                setTesting(false);
+                testTarget.current = null;
+            }
+        }} />
         <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 260px), 1fr))", gap: 2, mt: 2 }}>
             {profiles.map(profile => <Paper key={profile._id} variant="outlined" sx={{ p: 2, minHeight: 245, display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", position: "relative" }}>
                 <Chip size="small" color={profile.enabled ? "success" : "default"} label={profile.enabled ? "Enabled" : "Disabled"} sx={{ position: "absolute", top: 12, left: 12 }} />
@@ -71,13 +129,16 @@ export function AudioProfilesPage() {
                 <Typography fontWeight={700}>{profile.name}</Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>{profile.base_url}</Typography>
                 <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap justifyContent="center" sx={{ mt: 2 }}>
+                    <Chip size="small" variant="outlined" label={profile.route_type === "enterprise_gateway" ? `Gateway · ${profile.gateway_adapter === "mulesoft" ? "MuleSoft" : profile.gateway_adapter === "litellm" ? "LiteLLM" : "Generic"}` : "Direct"} />
                     {profile.supports_input && <Chip size="small" variant="outlined" label="Speech to text" />}
                     {profile.supports_output && <Chip size="small" variant="outlined" label="Text to speech" />}
                     {profile.has_api_key && <Chip size="small" variant="outlined" label="Key stored" />}
                     {profile.is_default && <Chip size="small" color="primary" label="Default" />}
+                    {!profile.policy_allowed && <Chip size="small" color="warning" label="Blocked by policy" />}
                 </Stack>
                 <Box sx={{ flex: 1 }} />
                 <Stack direction="row" mt={1}>
+                    {profile.supports_input && <IconButton disabled={testing || !profile.enabled || !profile.policy_allowed} aria-label={`Test ${profile.name}`} onClick={() => { testTarget.current = profile; testInput.current?.click(); }}><ScienceIcon /></IconButton>}
                     <IconButton aria-label={`Edit ${profile.name}`} onClick={() => { setEditing(profile); setDialogOpen(true); }}><EditIcon /></IconButton>
                     <IconButton aria-label={`Delete ${profile.name}`} color="error" onClick={async () => { try { const token = await getToken(client); if (!token) return; await delete_audio_profile(profile._id, token); await load(token); } catch (error) { showNotification(error instanceof Error ? error.message : "Delete failed", "error"); } }}><DeleteIcon /></IconButton>
                 </Stack>
@@ -105,6 +166,13 @@ function AudioProfileDialog({ open, value, onClose, onSave }: { open: boolean; v
         setForm({
             name: value?.name ?? "",
             provider_type: "openai_compatible",
+            route_type: value?.route_type ?? "direct",
+            gateway_adapter: value?.gateway_adapter ?? "generic_openai",
+            auth_type: value?.auth_type ?? (value?.has_api_key ? "bearer" : "none"),
+            credential_id: value?.credential_id ?? "",
+            api_key_header: value?.api_key_header ?? "X-API-Key",
+            client_id_header: value?.client_id_header ?? "client_id",
+            client_secret_header: value?.client_secret_header ?? "client_secret",
             base_url: value?.base_url ?? "",
             transcription_path: value?.transcription_path ?? "/audio/transcriptions",
             speech_path: value?.speech_path ?? "/audio/speech",
@@ -123,17 +191,42 @@ function AudioProfileDialog({ open, value, onClose, onSave }: { open: boolean; v
     const field = (name: string) => String(form[name] ?? "");
     const checked = (name: string) => form[name] !== false;
     const set = (name: string, next: string | boolean) => setForm(current => ({ ...current, [name]: next }));
-    const invalid = !field("name").trim() || !field("base_url").trim() || (!checked("supports_input") && !checked("supports_output")) || (checked("supports_input") && !field("transcription_model").trim()) || (checked("supports_output") && !field("speech_model").trim());
+    const invalid = !field("name").trim() || !field("base_url").trim() || (!checked("supports_input") && !checked("supports_output")) || (checked("supports_input") && !field("transcription_model").trim()) || (checked("supports_output") && !field("speech_model").trim()) || (field("auth_type") === "client_credentials_headers" && !field("credential_id").trim()) || (field("auth_type") !== "none" && !value?.has_api_key && !field("api_key").trim());
     return <Dialog open={open} onClose={onClose} fullWidth maxWidth="md">
         <DialogTitle>{value ? "Edit" : "Add"} Audio Profile</DialogTitle>
         <DialogContent dividers><Stack spacing={2}>
             <TextField label="Profile name" value={field("name")} onChange={event => set("name", event.target.value)} />
             <TextField select label="Provider type" value="openai_compatible" disabled><MenuItem value="openai_compatible">OpenAI-compatible API</MenuItem></TextField>
+            <Stack direction={{ xs: "column", md: "row" }} spacing={1}>
+                <TextField fullWidth select label="Route" value={field("route_type")} onChange={event => set("route_type", event.target.value)}>
+                    <MenuItem value="direct">Direct provider</MenuItem>
+                    <MenuItem value="enterprise_gateway">Enterprise Gateway</MenuItem>
+                </TextField>
+                <TextField fullWidth select label="Gateway adapter" value={field("gateway_adapter")} disabled={field("route_type") !== "enterprise_gateway"} onChange={event => set("gateway_adapter", event.target.value)}>
+                    <MenuItem value="mulesoft">MuleSoft API Gateway</MenuItem>
+                    <MenuItem value="litellm">LiteLLM</MenuItem>
+                    <MenuItem value="generic_openai">Generic OpenAI-compatible</MenuItem>
+                </TextField>
+            </Stack>
             <TextField label="Base URL" value={field("base_url")} onChange={event => set("base_url", event.target.value)} helperText="Example: http://speech-server:8000/v1 or your external AI gateway URL" />
             <Stack direction={{ xs: "column", md: "row" }} spacing={1}><TextField fullWidth label="Transcription path" value={field("transcription_path")} onChange={event => set("transcription_path", event.target.value)} /><TextField fullWidth label="Speech path" value={field("speech_path")} onChange={event => set("speech_path", event.target.value)} /></Stack>
             <Stack direction={{ xs: "column", md: "row" }} spacing={1}><TextField fullWidth label="Transcription model" value={field("transcription_model")} disabled={!checked("supports_input")} onChange={event => set("transcription_model", event.target.value)} /><TextField fullWidth label="Speech model" value={field("speech_model")} disabled={!checked("supports_output")} onChange={event => set("speech_model", event.target.value)} /></Stack>
             <TextField label="Default voice" value={field("voice")} disabled={!checked("supports_output")} onChange={event => set("voice", event.target.value)} />
-            <TextField type="password" autoComplete="new-password" label={value?.has_api_key ? "New API key (leave blank to keep existing)" : "API key (optional)"} value={field("api_key")} onChange={event => set("api_key", event.target.value)} />
+            <TextField select label="Authentication" value={field("auth_type")} onChange={event => set("auth_type", event.target.value)}>
+                <MenuItem value="none">None (private network)</MenuItem>
+                <MenuItem value="bearer">Bearer token</MenuItem>
+                <MenuItem value="api_key_header">API key header</MenuItem>
+                <MenuItem value="client_credentials_headers">Client ID and secret headers</MenuItem>
+            </TextField>
+            {field("auth_type") === "api_key_header" && <TextField label="API key header" value={field("api_key_header")} onChange={event => set("api_key_header", event.target.value)} />}
+            {field("auth_type") === "client_credentials_headers" && <>
+                <TextField label="Client ID" value={field("credential_id")} onChange={event => set("credential_id", event.target.value)} />
+                <Stack direction={{ xs: "column", md: "row" }} spacing={1}>
+                    <TextField fullWidth label="Client ID header" value={field("client_id_header")} onChange={event => set("client_id_header", event.target.value)} />
+                    <TextField fullWidth label="Client secret header" value={field("client_secret_header")} onChange={event => set("client_secret_header", event.target.value)} />
+                </Stack>
+            </>}
+            {field("auth_type") !== "none" && <TextField type="password" autoComplete="new-password" label={value?.has_api_key ? "New secret (leave blank to keep existing)" : "Secret"} value={field("api_key")} onChange={event => set("api_key", event.target.value)} helperText="Encrypted with the system application-data key" />}
             <Typography fontWeight={700}>Cost settings (USD)</Typography>
             <Stack direction={{ xs: "column", md: "row" }} spacing={1}><TextField fullWidth type="number" label="Transcription per minute" value={field("transcription_price_per_minute_usd")} onChange={event => set("transcription_price_per_minute_usd", event.target.value)} inputProps={{ min: 0, step: "any" }} /><TextField fullWidth type="number" label="Speech per 1M characters" value={field("speech_price_per_1m_characters_usd")} onChange={event => set("speech_price_per_1m_characters_usd", event.target.value)} inputProps={{ min: 0, step: "any" }} /></Stack>
             <Stack direction={{ xs: "column", sm: "row" }}><FormControlLabel control={<Switch checked={checked("supports_input")} onChange={event => set("supports_input", event.target.checked)} />} label="Speech to text" /><FormControlLabel control={<Switch checked={checked("supports_output")} onChange={event => set("supports_output", event.target.checked)} />} label="Text to speech" /><FormControlLabel control={<Switch checked={checked("enabled")} onChange={event => set("enabled", event.target.checked)} />} label="Enabled" /><FormControlLabel control={<Switch checked={checked("is_default")} onChange={event => set("is_default", event.target.checked)} />} label="Default" /></Stack>

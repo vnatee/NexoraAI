@@ -3381,23 +3381,35 @@ async function audioRequest(path: string, idToken: string, body?: unknown) {
     return result;
 }
 export const get_audio_profiles = (token: string) => audioRequest("/audio/profiles", token);
-export const get_audio_options = (token: string) => audioRequest("/audio/options", token);
+export const get_audio_options = (token: string, agentId?: string) => audioRequest(`/audio/options${agentId ? `?agent_id=${encodeURIComponent(agentId)}` : ""}`, token);
+export const get_audio_routing = (token: string) => audioRequest("/audio/routing", token);
+export const save_audio_routing = (mode: string, token: string) => audioRequest("/audio/routing/save", token, { mode });
 export const save_audio_profile = (payload: unknown, token: string) => audioRequest("/audio/profiles/save", token, payload);
 export const delete_audio_profile = (profile_id: string, token: string) => audioRequest("/audio/profiles/delete", token, { profile_id });
-export async function transcribeAudioApi(file: File, profileId: string, idToken: string): Promise<{ text: string }> {
+export async function test_audio_profile(file: File, profileId: string, idToken: string): Promise<{ message: string; model: string; latency_ms: number }> {
     const form = new FormData();
     form.append("file", file);
     form.append("profile_id", profileId);
+    const response = await fetch("/audio/profiles/test-transcription", { method: "POST", headers: await getHeaders(idToken), body: form });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "Audio Profile test failed");
+    return result;
+}
+export async function transcribeAudioApi(file: File, profileId: string, idToken: string, agentId?: string): Promise<{ text: string }> {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("profile_id", profileId);
+    if (agentId) form.append("agent_id", agentId);
     const response = await fetch("/audio/transcriptions", { method: "POST", headers: await getHeaders(idToken), body: form });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "Audio transcription failed");
     return result;
 }
-export async function synthesizeAudioApi(text: string, profileId: string, idToken: string): Promise<Blob> {
+export async function synthesizeAudioApi(text: string, profileId: string, idToken: string, agentId?: string): Promise<Blob> {
     const response = await fetch("/audio/speech", {
         method: "POST",
         headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
-        body: JSON.stringify({ text, profile_id: profileId, response_format: "mp3" })
+        body: JSON.stringify({ text, profile_id: profileId, agent_id: agentId, response_format: "mp3" })
     });
     if (!response.ok) {
         const result = await response.json().catch(() => ({}));

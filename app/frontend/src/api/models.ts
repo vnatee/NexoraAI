@@ -879,6 +879,7 @@ export interface AgentConfig {
     max_search_results?: number;
     max_tokens?: number | null;
     llm_profile_id?: string;
+    audio_profile_id?: string;
     runtime?: "legacy" | "langgraph";
     image_input_enabled?: boolean;
     document_attachments_enabled?: boolean;
@@ -1113,6 +1114,7 @@ export interface AgentConf {
     max_search_results?: number;
     max_tokens?: number | null;
     llm_profile_id?: string;
+    audio_profile_id?: string;
     runtime?: "legacy" | "langgraph";
     image_input_enabled?: boolean;
     document_attachments_enabled?: boolean;
