@@ -37,3 +37,14 @@ def test_system_audio_profile_enforces_eligible_default(monkeypatch):
     assert backend_app._agent_audio_profile("default", "agent-1", "supports_input")["_id"] == "default"
     with pytest.raises(AudioServiceError, match="system default"):
         backend_app._agent_audio_profile("other", "agent-1", "supports_input")
+
+
+def test_disabled_agent_audio_profile_fails_closed(monkeypatch):
+    monkeypatch.setattr(
+        backend_app,
+        "get_agent_by_id",
+        lambda _agent_id: {"config": {"audio_profile_id": "disabled"}},
+    )
+
+    with pytest.raises(AudioServiceError, match="disabled for this Agent"):
+        backend_app._agent_audio_profile("audio-1", "agent-1", "supports_input")

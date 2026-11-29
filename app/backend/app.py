@@ -718,8 +718,8 @@ def _validate_agent_model_config(config: object) -> dict[str, Any]:
     profiles: dict[str, LLMProfile] = current_app.config[CONFIG_LLM_PROFILES]
     if profile_id not in profiles:
         raise ValueError(f"Unknown LLM profile '{profile_id}'")
-    audio_profile_id = str(config.get("audio_profile_id") or "system").strip()
-    if audio_profile_id != "system":
+    audio_profile_id = str(config.get("audio_profile_id") or "disabled").strip()
+    if audio_profile_id not in {"disabled", "system"}:
         audio_profile = get_audio_profile(audio_profile_id)
         if not audio_profile or audio_profile.get("enabled") is False:
             raise ValueError(f"Unknown or disabled Audio Profile '{audio_profile_id}'")
@@ -8139,7 +8139,9 @@ async def audio_options(auth_claims: dict[str, Any]):
         agent = get_agent_by_id(requested_agent_id)
         if not agent:
             return jsonify({"error": "Agent not found"}), 404
-        configured_profile_id = str((agent.get("config") or {}).get("audio_profile_id") or "system")
+        configured_profile_id = str((agent.get("config") or {}).get("audio_profile_id") or "disabled")
+        if configured_profile_id == "disabled":
+            return jsonify([])
     return jsonify([
         {
             "profile_id": str(item.get("_id") or ""),
@@ -8259,7 +8261,9 @@ def _agent_audio_profile(profile_id: object, agent_id: object, capability: str) 
         agent = get_agent_by_id(resolved_agent_id)
         if not agent:
             raise AudioServiceError("Agent not found")
-        configured_profile_id = str((agent.get("config") or {}).get("audio_profile_id") or "system")
+        configured_profile_id = str((agent.get("config") or {}).get("audio_profile_id") or "disabled")
+    if configured_profile_id == "disabled":
+        raise AudioServiceError("Audio input and output are disabled for this Agent")
     if configured_profile_id != "system":
         if requested_profile_id and requested_profile_id != configured_profile_id:
             raise AudioServiceError("The selected Audio Profile is not assigned to this Agent")

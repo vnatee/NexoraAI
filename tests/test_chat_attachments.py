@@ -244,6 +244,7 @@ async def test_agent_config_requires_vision_model_and_legacy_runtime():
 
     async with quart_app.app_context():
         normalized = app._validate_agent_model_config(base_config)
+        assert normalized["audio_profile_id"] == "disabled"
         assert normalized["image_input_enabled"] is False
         assert normalized["document_attachments_enabled"] is True
         with pytest.raises(ValueError, match="Supports image"):

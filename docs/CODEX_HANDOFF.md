@@ -3071,9 +3071,12 @@ on the LLM provider implementation, leaving the planned LiteLLM migration open.
 
 Authenticated Chat and Agent Playground inputs show record and audio-upload
 controls only when an eligible Default or Agent-assigned profile supports
-transcription. Agents can use the System default or a specific Audio Profile;
-the backend enforces that assignment instead of trusting a browser-supplied
-profile ID. Supported
+transcription. New Agents fail closed with Audio disabled. An Agent can instead
+use a specific Audio Profile, or the System default only when an eligible
+Default Audio Profile exists; the selector names that concrete default rather
+than presenting System as if it were a provider. Existing explicit System
+assignments remain readable for compatibility. The backend enforces the
+assignment instead of trusting a browser-supplied profile ID. Supported
 inputs are MP3, M4A/MP4, OGG, WAV, and WebM, limited to 25 MB and checked by
 declared type, extension, and file signature. The transcription is inserted
 into the editable message; it is not sent automatically. The backend also has
@@ -3112,6 +3115,9 @@ Agent document policy, and temporary retrieval index; image limits and Vision
 policy are also unchanged from Chat. Trace exposes only attachment counts, not
 filenames, image data, document excerpts, or transcript content. Audio upload
 remains available even when the browser cannot expose microphone recording.
+Agent configuration labels the file policy **Image and document attachments**;
+audio remains separate because its transient file is converted to editable
+text before the message is sent and is not retained as a message attachment.
 
 Audio Usage Analytics records only operation, profile/provider/model, route
 type/gateway adapter, managed
@@ -3130,3 +3136,7 @@ with the same `7 failed` stale `businessMetadata`/search-field expectations
 recorded before this slice. Live browser acceptance against real GPUStack and
 MuleSoft routes remains outstanding, as do response playback,
 LINE/audio-channel handling, and audio attachments in conversation history.
+
+The follow-up fail-closed Agent default and attachment-label refinement passes
+the combined focused Audio and Chat attachment regression (`58 passed`),
+TypeScript checking, and the production frontend build.

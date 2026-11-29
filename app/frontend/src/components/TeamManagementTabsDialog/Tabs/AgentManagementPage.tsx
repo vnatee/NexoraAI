@@ -871,7 +871,7 @@ export function AgentDialog({
     }, [open]);
 
     const [llmProfiles, setLlmProfiles] = useState<LLMProfile[]>([]);
-    const [audioProfiles, setAudioProfiles] = useState<Array<{ profile_id: string; name: string; supports_input: boolean; supports_output: boolean }>>([]);
+    const [audioProfiles, setAudioProfiles] = useState<Array<{ profile_id: string; name: string; supports_input: boolean; supports_output: boolean; is_default: boolean }>>([]);
     const [mcpServers, setMcpServers] = useState<ManagedMCPServer[]>([]);
     const [webSearchConnections, setWebSearchConnections] = useState<IntegrationConnectionSummary[]>([]);
     const [webSearchConfigured, setWebSearchConfigured] = useState(false);
@@ -934,7 +934,7 @@ export function AgentDialog({
         max_search_results: 2,
         max_tokens: 1024,
         llm_profile_id: "system",
-        audio_profile_id: "system",
+        audio_profile_id: "disabled",
         runtime: "legacy",
         image_input_enabled: false,
         document_attachments_enabled: true,
@@ -1133,7 +1133,7 @@ export function AgentDialog({
             setConfig({
                 ...agentConfig,
                 llm_profile_id: agentConfig.llm_profile_id ?? "system",
-                audio_profile_id: agentConfig.audio_profile_id ?? "system",
+                audio_profile_id: agentConfig.audio_profile_id ?? "disabled",
                 runtime: agentConfig.runtime ?? "legacy",
                 image_input_enabled: agentConfig.image_input_enabled ?? false,
                 document_attachments_enabled: agentConfig.document_attachments_enabled ?? true,
@@ -1157,7 +1157,7 @@ export function AgentDialog({
                 max_search_results: 2,
                 max_tokens: 1024,
                 llm_profile_id: "system",
-                audio_profile_id: "system",
+                audio_profile_id: "disabled",
                 runtime: "legacy",
                 image_input_enabled: false,
                 document_attachments_enabled: true,
@@ -1325,11 +1325,18 @@ export function AgentDialog({
                                     select
                                     label="Audio Profile"
                                     disabled={isFieldDisabled}
-                                    value={config.audio_profile_id ?? "system"}
+                                    value={config.audio_profile_id ?? "disabled"}
                                     onChange={event => setConfig({ ...config, audio_profile_id: event.target.value })}
-                                    helperText="System default follows the server routing policy; a specific profile stays assigned to this Agent"
+                                    helperText="Audio is transcribed to editable text before the message is sent; the audio file is not attached to the message."
                                 >
-                                    <MenuItem value="system">System default</MenuItem>
+                                    <MenuItem value="disabled">Disabled</MenuItem>
+                                    {(audioProfiles.some(profile => profile.is_default) || config.audio_profile_id === "system") && (
+                                        <MenuItem value="system">
+                                            {audioProfiles.some(profile => profile.is_default)
+                                                ? `System default — ${audioProfiles.find(profile => profile.is_default)?.name}`
+                                                : "System default — not configured"}
+                                        </MenuItem>
+                                    )}
                                     {audioProfiles.map(profile => (
                                         <MenuItem key={profile.profile_id} value={profile.profile_id}>
                                             {profile.name}
@@ -1355,9 +1362,9 @@ export function AgentDialog({
                                 <Accordion variant="outlined" disableGutters>
                                     <AccordionSummary expandIcon={<ExpandMoreIcon />}>
                                         <Box>
-                                            <Typography fontWeight={600}>Message attachments</Typography>
+                                            <Typography fontWeight={600}>Image and document attachments</Typography>
                                             <Typography variant="caption" color="text.secondary">
-                                                Image and private document input
+                                                Files sent with each message
                                             </Typography>
                                         </Box>
                                     </AccordionSummary>
