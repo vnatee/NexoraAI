@@ -3386,7 +3386,7 @@ export const get_audio_routing = (token: string) => audioRequest("/audio/routing
 export const save_audio_routing = (mode: string, token: string) => audioRequest("/audio/routing/save", token, { mode });
 export const save_audio_profile = (payload: unknown, token: string) => audioRequest("/audio/profiles/save", token, payload);
 export const delete_audio_profile = (profile_id: string, token: string) => audioRequest("/audio/profiles/delete", token, { profile_id });
-export async function test_audio_profile(file: File, profileId: string, idToken: string): Promise<{ message: string; model: string; latency_ms: number }> {
+export async function test_audio_profile(file: File, profileId: string, idToken: string): Promise<{ message: string; model: string; latency_ms: number; text: string }> {
     const form = new FormData();
     form.append("file", file);
     form.append("profile_id", profileId);

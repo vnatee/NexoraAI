@@ -8234,6 +8234,7 @@ async def test_managed_audio_profile(auth_claims: dict[str, Any]):
             "message": "Audio transcription test passed",
             "model": result["model"],
             "latency_ms": result["latency_ms"],
+            "text": result["text"],
         })
     except AudioServiceError as exc:
         return jsonify({"error": str(exc)}), 400

@@ -3088,9 +3088,11 @@ does not automatically fall back from private models to cloud models. The
 provider contract remains OpenAI-compatible, so MuleSoft can proxy the audio
 API now and LiteLLM can be introduced later without changing Agent config.
 Authentication supports private-network/no-auth, Bearer, custom API-key header,
-and encrypted client-ID/client-secret headers. A System Admin can upload an
-audio sample from an Audio Profile card to test the complete transcription
-route; the response transcript is not returned to the management UI or stored.
+and encrypted client-ID/client-secret headers. A visible **Test** action opens
+a focused dialog where a System Admin selects an audio sample, sees progress,
+provider/model/latency status, and the returned transcript. Audio and transcript
+remain transient in this dialog and are not stored in Usage Analytics or the
+database.
 
 Direct Azure OpenAI audio deployments are supported as a separate API style.
 The profile stores a validated HTTPS Resource endpoint, Deployment names, and

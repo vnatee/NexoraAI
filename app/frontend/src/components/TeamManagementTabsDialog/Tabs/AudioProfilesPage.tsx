@@ -10,6 +10,7 @@ import {
     Box,
     Button,
     Chip,
+    CircularProgress,
     Dialog,
     DialogActions,
     DialogContent,
@@ -21,6 +22,7 @@ import {
     Stack,
     Switch,
     TextField,
+    Tooltip,
     Typography
 } from "@mui/material";
 import { useMsal } from "@azure/msal-react";
@@ -65,9 +67,7 @@ export function AudioProfilesPage() {
     const [routingMode, setRoutingMode] = useState("allow_direct");
     const [editing, setEditing] = useState<AudioProfile | null>(null);
     const [dialogOpen, setDialogOpen] = useState(false);
-    const [testing, setTesting] = useState(false);
-    const testTarget = useRef<AudioProfile | null>(null);
-    const testInput = useRef<HTMLInputElement | null>(null);
+    const [testProfile, setTestProfile] = useState<AudioProfile | null>(null);
     const load = async (token?: string) => {
         const resolved = token ?? await getToken(client);
         if (resolved) {
@@ -106,24 +106,6 @@ export function AudioProfilesPage() {
             </TextField>
         </Paper>
         <Button variant="contained" startIcon={<AddIcon />} onClick={() => { setEditing(null); setDialogOpen(true); }}>Add Audio Profile</Button>
-        <input ref={testInput} hidden type="file" accept="audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm" onChange={async event => {
-            const file = event.target.files?.[0];
-            const profile = testTarget.current;
-            event.target.value = "";
-            if (!file || !profile) return;
-            setTesting(true);
-            try {
-                const token = await getToken(client);
-                if (!token) return;
-                const result = await test_audio_profile(file, profile._id, token);
-                showNotification(`${result.message} · ${result.model} · ${result.latency_ms} ms`, "success");
-            } catch (error) {
-                showNotification(error instanceof Error ? error.message : "Audio Profile test failed", "error");
-            } finally {
-                setTesting(false);
-                testTarget.current = null;
-            }
-        }} />
         <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 260px), 1fr))", gap: 2, mt: 2 }}>
             {profiles.map(profile => <Paper key={profile._id} variant="outlined" sx={{ p: 2, minHeight: 245, display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", position: "relative" }}>
                 <Chip size="small" color={profile.enabled ? "success" : "default"} label={profile.enabled ? "Enabled" : "Disabled"} sx={{ position: "absolute", top: 12, left: 12 }} />
@@ -140,8 +122,8 @@ export function AudioProfilesPage() {
                     {!profile.policy_allowed && <Chip size="small" color="warning" label="Blocked by policy" />}
                 </Stack>
                 <Box sx={{ flex: 1 }} />
-                <Stack direction="row" mt={1}>
-                    {profile.supports_input && <IconButton disabled={testing || !profile.enabled || !profile.policy_allowed} aria-label={`Test ${profile.name}`} onClick={() => { testTarget.current = profile; testInput.current?.click(); }}><ScienceIcon /></IconButton>}
+                <Stack direction="row" mt={1} alignItems="center">
+                    {profile.supports_input && <Tooltip title="Test transcription"><span><Button size="small" startIcon={<ScienceIcon />} disabled={!profile.enabled || !profile.policy_allowed} onClick={() => setTestProfile(profile)}>Test</Button></span></Tooltip>}
                     <IconButton aria-label={`Edit ${profile.name}`} onClick={() => { setEditing(profile); setDialogOpen(true); }}><EditIcon /></IconButton>
                     <IconButton aria-label={`Delete ${profile.name}`} color="error" onClick={async () => { try { const token = await getToken(client); if (!token) return; await delete_audio_profile(profile._id, token); await load(token); } catch (error) { showNotification(error instanceof Error ? error.message : "Delete failed", "error"); } }}><DeleteIcon /></IconButton>
                 </Stack>
@@ -159,7 +141,82 @@ export function AudioProfilesPage() {
                 showNotification(error instanceof Error ? error.message : "Save failed", "error");
             }
         }} />
+        <AudioProfileTestDialog
+            open={Boolean(testProfile)}
+            profile={testProfile}
+            onClose={() => setTestProfile(null)}
+            onTest={async file => {
+                if (!testProfile) throw new Error("Audio Profile is unavailable");
+                const token = await getToken(client);
+                if (!token) throw new Error("Authentication is required");
+                return test_audio_profile(file, testProfile._id, token);
+            }}
+        />
     </Box>;
+}
+
+type AudioTestResult = { message: string; model: string; latency_ms: number; text: string };
+
+function AudioProfileTestDialog({ open, profile, onClose, onTest }: {
+    open: boolean;
+    profile: AudioProfile | null;
+    onClose: () => void;
+    onTest: (file: File) => Promise<AudioTestResult>;
+}) {
+    const fileInput = useRef<HTMLInputElement | null>(null);
+    const [file, setFile] = useState<File | null>(null);
+    const [status, setStatus] = useState<"idle" | "testing" | "success" | "error">("idle");
+    const [result, setResult] = useState<AudioTestResult | null>(null);
+    const [error, setError] = useState("");
+    useEffect(() => {
+        if (!open) return;
+        setFile(null);
+        setStatus("idle");
+        setResult(null);
+        setError("");
+    }, [open, profile?._id]);
+    const run = async () => {
+        if (!file) return;
+        setStatus("testing");
+        setResult(null);
+        setError("");
+        try {
+            setResult(await onTest(file));
+            setStatus("success");
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : "Audio Profile test failed");
+            setStatus("error");
+        }
+    };
+    return <Dialog open={open} onClose={status === "testing" ? undefined : onClose} fullWidth maxWidth="sm">
+        <DialogTitle>Test Audio Profile{profile ? ` — ${profile.name}` : ""}</DialogTitle>
+        <DialogContent dividers>
+            <Stack spacing={2}>
+                <Alert severity="info">Upload an audio file to test the complete transcription route. The audio and result text are shown only for this test and are not stored.</Alert>
+                <input ref={fileInput} hidden type="file" accept="audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm" onChange={event => {
+                    setFile(event.target.files?.[0] ?? null);
+                    setStatus("idle");
+                    setResult(null);
+                    setError("");
+                    event.target.value = "";
+                }} />
+                <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ sm: "center" }}>
+                    <Button variant="outlined" onClick={() => fileInput.current?.click()} disabled={status === "testing"}>Select audio file</Button>
+                    <Typography variant="body2" color={file ? "text.primary" : "text.secondary"} sx={{ overflowWrap: "anywhere" }}>{file?.name ?? "No file selected"}</Typography>
+                </Stack>
+                {status === "testing" && <Alert severity="info" icon={<CircularProgress size={20} />}>Transcribing audio…</Alert>}
+                {status === "error" && <Alert severity="error">{error}</Alert>}
+                {status === "success" && result && <>
+                    <Alert severity="success">{result.message} · {result.model} · {result.latency_ms} ms</Alert>
+                    <TextField label="Result text" value={result.text} multiline minRows={5} fullWidth InputProps={{ readOnly: true }} />
+                </>}
+            </Stack>
+        </DialogContent>
+        <DialogActions>
+            <Button onClick={onClose} disabled={status === "testing"}>Close</Button>
+            <Button variant="contained" onClick={() => void run()} disabled={!file || status === "testing"}>{status === "testing" ? "Testing…" : "Run test"}</Button>
+        </DialogActions>
+    </Dialog>;
 }
 
 function AudioProfileDialog({ open, value, onClose, onSave }: { open: boolean; value: AudioProfile | null; onClose: () => void; onSave: (payload: unknown) => void }) {
