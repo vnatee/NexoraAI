@@ -3102,6 +3102,17 @@ a controlled query parameter, matching Azure's deployment-specific curl
 contract without permitting arbitrary query strings in configured URLs. Azure
 profiles support the encrypted `api-key` header or an Entra Bearer token.
 
+Agent Playground now reuses the Chat composer and attachment contracts instead
+of maintaining a text-only input. Draft configuration is saved before the
+Playground opens. Managers can attach validated inline images for Legacy Vision
+Agents, private documents for Legacy or LangGraph Agents, and audio for managed
+transcription into editable text. Document files use the existing encrypted
+private object store, malware scan, extraction/polling, owner+conversation ACL,
+Agent document policy, and temporary retrieval index; image limits and Vision
+policy are also unchanged from Chat. Trace exposes only attachment counts, not
+filenames, image data, document excerpts, or transcript content. Audio upload
+remains available even when the browser cannot expose microphone recording.
+
 Audio Usage Analytics records only operation, profile/provider/model, route
 type/gateway adapter, managed
 User/Team/Agent identifiers, duration when reported by the provider, character

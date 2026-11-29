@@ -12558,10 +12558,26 @@ async def run_agent_playground(
             "max_tokens": config.get("max_tokens", 1024),
             **({"seed": config.get("seed")} if config.get("seed") is not None else {}),
         }
-        context = {"auth_claims": trusted_claims, "overrides": overrides}
-        request_payload = {"messages": messages, "usage_request_id": body.get("usage_request_id")}
+        context = {
+            "auth_claims": trusted_claims,
+            "overrides": overrides,
+            "conversation_id": ensure_conversation_id(
+                body.get("conversation_id") or str(uuid.uuid4())
+            ),
+        }
+        request_payload = {
+            "messages": messages,
+            "usage_request_id": body.get("usage_request_id"),
+            "attachments": body.get("attachments"),
+            "document_attachment_ids": body.get("document_attachment_ids"),
+            "evidence_matrix": body.get("evidence_matrix", False),
+            "attachment_evidence_scope": body.get("attachment_evidence_scope"),
+        }
         _prepare_usage_request(request_payload, context)
         _apply_agent_llm_profile(context, agent_id, agent_document=agent)
+        runtime = "langgraph" if _use_langgraph_runtime(
+            agent_id, agent_document=agent
+        ) else "legacy"
         configuration_snapshot = _playground_configuration_snapshot(agent, context, access)
         await _enforce_llm_quota(
             trusted_claims, context, request_payload, workload="chat"
@@ -12576,10 +12592,26 @@ async def run_agent_playground(
             agent_document=agent,
             execution_context="playground",
         )
-        approach = cast(Approach, current_app.config[CONFIG_CHAT_APPROACH])
-        runtime = "langgraph" if _use_langgraph_runtime(
-            agent_id, agent_document=agent
-        ) else "legacy"
+        _apply_inline_image_attachments(
+            request_payload,
+            context,
+            vision_enabled=context["overrides"].get("_agent_image_input_enabled", False),
+            vision_available=CONFIG_CHAT_VISION_APPROACH in current_app.config,
+            use_langgraph_runtime=runtime == "langgraph",
+            select_vision_from_attachments=True,
+        )
+        await _apply_temporary_attachment_retrieval(
+            request_payload, context, trusted_claims
+        )
+        approach = cast(
+            Approach,
+            current_app.config[
+                CONFIG_CHAT_VISION_APPROACH
+                if _use_vision_approach(context)
+                and CONFIG_CHAT_VISION_APPROACH in current_app.config
+                else CONFIG_CHAT_APPROACH
+            ],
+        )
         if playground_mail_mode == "live" and runtime != "langgraph":
             raise AccessControlError(
                 "Live mail sending is available only for LangGraph Agents",
@@ -12614,6 +12646,17 @@ async def run_agent_playground(
                 },
             )
         )
+        image_count = len(validate_chat_attachments(request_payload.get("attachments")))
+        document_count = len(normalize_attachment_ids(request_payload.get("document_attachment_ids")))
+        if image_count or document_count:
+            trace_steps.append(
+                _playground_trace_step(
+                    "attachments",
+                    "Message attachments",
+                    summary=f"Validated {image_count} image(s) and {document_count} document(s)",
+                    details={"images": image_count, "documents": document_count},
+                )
+            )
         tools: list[dict[str, Any]] = []
         citations: list[str] = []
         iterations = 1

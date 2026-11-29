@@ -11,7 +11,6 @@ import {
     CircularProgress,
     Divider,
     FormControl,
-    IconButton,
     InputLabel,
     ListItemText,
     MenuItem,
@@ -20,7 +19,6 @@ import {
     Stack,
     Tab,
     Tabs,
-    TextField,
     Tooltip,
     ToggleButton,
     ToggleButtonGroup,
@@ -28,7 +26,6 @@ import {
 } from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import RefreshIcon from "@mui/icons-material/Refresh";
-import SendIcon from "@mui/icons-material/Send";
 import ScienceOutlinedIcon from "@mui/icons-material/ScienceOutlined";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -36,12 +33,17 @@ import { useMsal } from "@azure/msal-react";
 import {
     Agent,
     AgentPlaygroundResponse,
+    ChatAttachmentInput,
+    ChatDocumentAttachment,
+    Config,
+    configApi,
+    EvidenceMatrixOptions,
     EffectiveAccessResponse,
     getEffectiveAccess,
     runAgentPlaygroundApi
 } from "../../../api";
 import { getToken } from "../../../authConfig";
-import { ManagedAudioInput } from "../../QuestionInput/ManagedAudioInput";
+import { QuestionInput } from "../../QuestionInput/QuestionInput";
 
 type PlaygroundMessage = {
     role: "user" | "assistant";
@@ -63,7 +65,6 @@ const SCOPE_OPTIONS = [
 export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepareRun }: Props) {
     const { instance } = useMsal();
     const [messages, setMessages] = useState<PlaygroundMessage[]>([]);
-    const [input, setInput] = useState("");
     const [running, setRunning] = useState(false);
     const [status, setStatus] = useState("Private draft · not tested yet");
     const [error, setError] = useState("");
@@ -73,16 +74,32 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
     const [selectedScopes, setSelectedScopes] = useState<string[]>(["global"]);
     const [selectedDataGroupIds, setSelectedDataGroupIds] = useState<string[]>([]);
     const [mailMode, setMailMode] = useState<"test" | "live">("test");
+    const [appConfig, setAppConfig] = useState<Config | null>(null);
+    const [conversationId, setConversationId] = useState(() => crypto.randomUUID());
     const conversationEndRef = useRef<HTMLDivElement | null>(null);
 
     const isDraft = agent?.lifecycle_status === "draft";
-    const canRun = Boolean(
-        teamId
-        && isDraft
-        && !disabled
-        && !running
-        && input.trim()
-    );
+    const usesLangGraph = appConfig?.agentRuntimeMode === "langgraph"
+        || (appConfig?.agentRuntimeMode !== "legacy" && agent?.config?.runtime === "langgraph");
+    const selectedProfileId = agent?.config?.llm_profile_id ?? "system";
+    const selectedProfile = appConfig?.llmProfiles.find(profile => profile.id === selectedProfileId);
+    const modelSupportsVision = selectedProfile?.supportsVision
+        ?? (selectedProfileId === "system" && appConfig?.showGPT4VOptions === true);
+    const imageInputEnabled = agent?.config?.image_input_enabled === true;
+    const documentInputEnabled = agent?.config?.document_attachments_enabled !== false;
+    const imagesAvailable = imageInputEnabled && modelSupportsVision && !usesLangGraph;
+    const documentsAvailable = documentInputEnabled && appConfig?.chatDocumentAttachmentsEnabled === true;
+    const showAttachmentButton = imageInputEnabled || documentInputEnabled;
+    const imageDisabledReason = !imageInputEnabled
+        ? "Image input is disabled in Agent configuration."
+        : !modelSupportsVision
+          ? "The selected LLM Profile is not marked as vision-capable."
+          : usesLangGraph
+            ? "Image attachments are not supported by the LangGraph runtime yet."
+            : undefined;
+    const attachmentDisabledReason = documentInputEnabled && !appConfig?.chatDocumentAttachmentsEnabled
+        ? "Private document attachment storage is not configured for this deployment."
+        : imageDisabledReason;
 
     useEffect(() => {
         setMessages([]);
@@ -90,8 +107,15 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
         setActiveView("chat");
         setError("");
         setMailMode("test");
+        setConversationId(crypto.randomUUID());
         setStatus(isDraft ? "Private draft · not tested yet" : "Playground requires a private draft");
     }, [agent?._id, isDraft]);
+
+    useEffect(() => {
+        configApi()
+            .then(setAppConfig)
+            .catch(reason => setError(reason instanceof Error ? reason.message : "Unable to load attachment capabilities"));
+    }, []);
 
     useEffect(() => {
         if (!teamId || !agent?._id || !isDraft) {
@@ -126,13 +150,17 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
         setLastResult(null);
         setActiveView("chat");
         setError("");
+        setConversationId(crypto.randomUUID());
         setStatus("Private draft · conversation cleared");
     };
 
-    const run = async () => {
-        if (!canRun || !teamId) return;
-        const question = input.trim();
-        setInput("");
+    const run = async (
+        question: string,
+        attachments: ChatAttachmentInput[] = [],
+        documents: ChatDocumentAttachment[] = [],
+        evidenceOptions?: EvidenceMatrixOptions
+    ) => {
+        if (!teamId || !isDraft || disabled || running) return;
         setError("");
         setRunning(true);
         setStatus("Saving draft before test…");
@@ -153,7 +181,14 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                 selectedScopes,
                 selectedDataGroupIds,
                 mailMode,
-                token
+                token,
+                {
+                    conversationId,
+                    attachments,
+                    documents,
+                    evidenceMatrix: evidenceOptions?.evidenceMatrix,
+                    attachmentEvidenceScope: evidenceOptions?.attachmentEvidenceScope
+                }
             );
             setMessages(previous => [...previous, { role: "assistant", content: result.answer }]);
             setLastResult(result);
@@ -451,37 +486,23 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                     )}
 
                     <Divider />
-                    <Stack direction="row" alignItems="flex-end" spacing={1} p={1.5} bgcolor="background.paper">
-                        <TextField
-                            fullWidth
-                            multiline
-                            maxRows={5}
-                            size="small"
+                    <Box p={1.5} bgcolor="background.paper">
+                        <QuestionInput
+                            key={conversationId}
+                            clearOnSend
                             placeholder="Ask the draft Agent…"
-                            value={input}
                             disabled={disabled || running}
-                            onChange={event => setInput(event.target.value)}
-                            onKeyDown={event => {
-                                if (event.key === "Enter" && !event.shiftKey) {
-                                    event.preventDefault();
-                                    void run();
-                                }
-                            }}
-                        />
-                        <ManagedAudioInput
-                            updateQuestion={setInput}
-                            getAccessToken={() => getToken(instance)}
+                            onSend={run}
+                            conversationId={conversationId}
                             agentId={agent._id}
-                            disabled={disabled || running}
+                            documentsAvailable={documentsAvailable}
+                            getAccessToken={() => getToken(instance)}
+                            imagesAvailable={imagesAvailable}
+                            imageDisabledReason={imageDisabledReason}
+                            showAttachmentButton={showAttachmentButton}
+                            attachmentDisabledReason={attachmentDisabledReason}
                         />
-                        <Tooltip title={mailMode === "live" ? "Save draft and run with live mail" : "Save draft and run with simulated mail"}>
-                            <span>
-                                <IconButton color="primary" disabled={!canRun} onClick={() => void run()}>
-                                    {running ? <CircularProgress size={22} /> : <SendIcon />}
-                                </IconButton>
-                            </span>
-                        </Tooltip>
-                    </Stack>
+                    </Box>
                 </>
             )}
         </Paper>

@@ -93,17 +93,20 @@ export function ManagedAudioInput({ updateQuestion, getAccessToken, agentId, dis
         setRecording(true);
     };
 
-    if (!profile || !navigator.mediaDevices || typeof MediaRecorder === "undefined") return null;
+    if (!profile) return null;
+    const recordingAvailable = typeof navigator !== "undefined"
+        && Boolean(navigator.mediaDevices)
+        && typeof MediaRecorder !== "undefined";
     return <>
         <input ref={fileInput} hidden type="file" accept="audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm" onChange={event => {
             const file = event.target.files?.[0];
             if (file) void submit(file);
             event.target.value = "";
         }} />
-        <Tooltip content={error || (recording ? "Stop and transcribe" : `Record audio with ${profile.name}`)} relationship="label">
+        {recordingAvailable && <Tooltip content={error || (recording ? "Stop and transcribe" : `Record audio with ${profile.name}`)} relationship="label">
             <Button size="large" appearance={recording ? "primary" : "subtle"} icon={busy ? <Spinner size="tiny" /> : recording ? <Mic24Filled /> : <Mic24Regular />} disabled={disabled || busy} onClick={() => void toggleRecording()} />
-        </Tooltip>
-        <Tooltip content="Upload an audio file" relationship="label">
+        </Tooltip>}
+        <Tooltip content={error || `Upload an audio file with ${profile.name}`} relationship="label">
             <Button size="large" appearance="subtle" icon={<ArrowUpload24Regular />} disabled={disabled || busy || recording} onClick={() => fileInput.current?.click()} />
         </Tooltip>
     </>;

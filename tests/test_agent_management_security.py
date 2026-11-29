@@ -492,6 +492,10 @@ async def test_playground_runs_team_draft_with_server_safe_tool_policy(client, m
     monkeypatch.setattr(
         backend_app, "_apply_guardrails_to_response", AsyncMock(side_effect=lambda response, *_args: response)
     )
+    temporary_retrieval = AsyncMock()
+    monkeypatch.setattr(
+        backend_app, "_apply_temporary_attachment_retrieval", temporary_retrieval
+    )
     monkeypatch.setattr(backend_app, "_use_langgraph_runtime", lambda *_args, **_kwargs: True)
 
     class Runtime:
@@ -580,6 +584,30 @@ async def test_playground_runs_team_draft_with_server_safe_tool_policy(client, m
     assert captured["allowed_write_source_prefixes"] == frozenset({"mail"})
     assert captured["max_approved_write_calls"] is None
     assert captured["runtime_metadata"]["playground_mail_mode"] == "test"
+
+    attachment_id = "11111111-1111-4111-8111-111111111111"
+    conversation_id = "22222222-2222-4222-8222-222222222222"
+    attachment_response = await client.post(
+        "/teams/team-1/agents/draft-1/playground",
+        json={
+            "messages": [{"role": "user", "content": "summarize the attachment"}],
+            "conversation_id": conversation_id,
+            "document_attachment_ids": [attachment_id],
+            "selected_scopes": ["global"],
+            "safe_mode": True,
+        },
+    )
+    attachment_payload = await attachment_response.get_json()
+    assert attachment_response.status_code == 200
+    assert any(
+        step["kind"] == "attachments"
+        and step["details"] == {"images": 0, "documents": 1}
+        for step in attachment_payload["diagnostics"]["steps"]
+    )
+    attachment_request = temporary_retrieval.await_args_list[-1].args[0]
+    attachment_context = temporary_retrieval.await_args_list[-1].args[1]
+    assert attachment_request["document_attachment_ids"] == [attachment_id]
+    assert attachment_context["conversation_id"] == conversation_id
 
     live_response = await client.post(
         "/teams/team-1/agents/draft-1/playground",

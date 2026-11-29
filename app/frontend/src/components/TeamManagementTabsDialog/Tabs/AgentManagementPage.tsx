@@ -1191,6 +1191,24 @@ export function AgentDialog({
     const expandedPromptDefinition = PROMPT_FIELDS.find(field => field.key === expandedPromptField);
 
     const handleTabChange = async (_event: React.SyntheticEvent, value: "info" | "integrations" | "playground") => {
+        if (value === "playground" && !isCreate && isDraft && !isViewMode) {
+            if (!agentName.trim()) {
+                showNotification("Enter an Agent name before opening Playground", "warning");
+                return;
+            }
+            if (!onSaveDraftForPlayground) return;
+            try {
+                setCreatingDraft(true);
+                await onSaveDraftForPlayground(currentAgent());
+                setActiveTab(value);
+                showNotification("Draft saved for Playground testing.", "info");
+            } catch (error) {
+                showNotification(error instanceof Error ? error.message : "Unable to save the draft for Playground", "error");
+            } finally {
+                setCreatingDraft(false);
+            }
+            return;
+        }
         if (value === "info" || !isCreate) {
             setActiveTab(value);
             return;

@@ -53,6 +53,7 @@ import {
     DatabaseConnection,
     MailEmailConfig,
     IngestionJob,
+    ChatAttachmentInput,
     ChatDocumentAttachment,
     EffectiveAccessResponse,
     AuthenticationSettings,
@@ -2267,7 +2268,14 @@ export async function runAgentPlaygroundApi(
     selectedScopes: string[],
     dataGroupIds: string[],
     mailMode: "test" | "live",
-    idToken: string
+    idToken: string,
+    attachmentOptions?: {
+        conversationId: string;
+        attachments?: ChatAttachmentInput[];
+        documents?: ChatDocumentAttachment[];
+        evidenceMatrix?: boolean;
+        attachmentEvidenceScope?: "knowledge_only" | "uploaded_only" | "both";
+    }
 ): Promise<AgentPlaygroundResponse> {
     const headers = await getHeaders(idToken);
     const response = await fetch(`/teams/${encodeURIComponent(teamId)}/agents/${encodeURIComponent(agentId)}/playground`, {
@@ -2279,7 +2287,12 @@ export async function runAgentPlaygroundApi(
             selected_scopes: selectedScopes,
             data_groups_id: dataGroupIds,
             mail_mode: mailMode,
-            safe_mode: true
+            safe_mode: true,
+            conversation_id: attachmentOptions?.conversationId,
+            attachments: attachmentOptions?.attachments ?? [],
+            document_attachment_ids: (attachmentOptions?.documents ?? []).map(item => item.id),
+            evidence_matrix: attachmentOptions?.evidenceMatrix ?? false,
+            attachment_evidence_scope: attachmentOptions?.attachmentEvidenceScope
         })
     });
     const payload = await response.json().catch(() => ({}));
