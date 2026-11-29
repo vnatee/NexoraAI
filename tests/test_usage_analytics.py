@@ -1,7 +1,11 @@
 from datetime import datetime, timezone
 
 import mongo_table_connecters.usage_analytics as usage_module
-from mongo_table_connecters.usage_analytics import aggregate_usage, usage_cost_csv
+from mongo_table_connecters.usage_analytics import (
+    aggregate_usage,
+    audio_usage_csv,
+    usage_cost_csv,
+)
 
 
 def _llm_record(model="gpt-4.1-mini", provider="openai"):
@@ -54,6 +58,14 @@ def test_aggregate_usage_builds_safe_overview_timeline_and_breakdowns():
         "documents": 1,
         "processed_pages": 7,
         "processing_duration_ms": 1200,
+        "audio_requests": 0,
+        "transcription_seconds": 0.0,
+        "speech_characters": 0,
+        "audio_input_bytes": 0,
+        "audio_output_bytes": 0,
+        "audio_latency_ms": 0,
+        "audio_estimated_cost_usd": 0.0,
+        "unpriced_audio_requests": 0,
         "estimated_cost_usd": 0.0,
         "priced_tokens": 0,
         "unpriced_tokens": 130,
@@ -195,3 +207,51 @@ def test_raw_cost_csv_excludes_content_and_escapes_spreadsheet_formulas(monkeypa
     assert "private response" not in exported
     assert "'=IMPORTXML(secret)" in exported
     assert "pricing_status" in exported
+
+
+def test_aggregate_usage_includes_audio_cost_and_safe_breakdowns():
+    result = aggregate_usage([], [], [{
+        "create_at": datetime(2026, 9, 1, 14, tzinfo=timezone.utc),
+        "operation": "transcription",
+        "provider": "openai_compatible",
+        "model": "whisper-large-v3",
+        "profile": {"_id": "audio-1", "name": "Local speech"},
+        "user": {"_id": "user-1", "name": "Natee"},
+        "team": {"_id": "team-1", "name": "DIG"},
+        "audio_seconds": 90,
+        "characters": 0,
+        "input_bytes": 1234,
+        "latency_ms": 500,
+        "pricing": {"estimated_cost_usd": 0.009},
+    }])
+
+    assert result["overview"]["audio_requests"] == 1
+    assert result["overview"]["transcription_seconds"] == 90
+    assert result["overview"]["audio_estimated_cost_usd"] == 0.009
+    assert result["audio_breakdowns"]["profiles"][0]["label"] == "Local speech"
+    assert result["timeline"][0]["audio_requests"] == 1
+
+
+def test_audio_csv_excludes_transcript_and_escapes_formulas(monkeypatch):
+    record = {
+        "_id": "audio-event-1",
+        "create_at": datetime(2026, 9, 1, tzinfo=timezone.utc),
+        "operation": "speech",
+        "user": {"_id": "user-1", "name": "=BAD()"},
+        "profile": {"_id": "audio-1", "name": "Speech"},
+        "pricing": {"estimated_cost_usd": 0.01, "basis": "1m_characters"},
+        "transcript": "private words",
+    }
+
+    class Cursor(list):
+        def sort(self, *_args, **_kwargs):
+            return self
+
+    class Collection:
+        def find(self, _query):
+            return Cursor([record])
+
+    monkeypatch.setattr(usage_module, "audio_collection", Collection())
+    exported = audio_usage_csv({})
+    assert "private words" not in exported
+    assert "'=BAD()" in exported

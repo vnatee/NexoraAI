@@ -1,0 +1,83 @@
+import pytest
+from cryptography.fernet import Fernet
+
+from mongo_table_connecters import audio_profiles
+
+
+def profile_payload(**overrides):
+    return {
+        "name": "Private Audio",
+        "provider_type": "openai_compatible",
+        "base_url": "http://speech-api:8000/v1/",
+        "transcription_model": "whisper-large-v3",
+        "speech_model": "kokoro",
+        "voice": "af_heart",
+        "supports_input": True,
+        "supports_output": True,
+        **overrides,
+    }
+
+
+def test_audio_profile_normalizes_openai_compatible_routes():
+    profile = audio_profiles.normalize_audio_profile(profile_payload())
+
+    assert profile["base_url"] == "http://speech-api:8000/v1"
+    assert profile["transcription_path"] == "/audio/transcriptions"
+    assert profile["speech_path"] == "/audio/speech"
+
+
+def test_audio_profile_encrypts_api_key_and_never_serializes_ciphertext(monkeypatch):
+    monkeypatch.setenv("APP_DATA_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    profile = audio_profiles.normalize_audio_profile(profile_payload(api_key="private-key"))
+
+    assert profile["api_key_ciphertext"] != "private-key"
+    assert audio_profiles.decrypt_audio_api_key(profile) == "private-key"
+    public = audio_profiles.serialize_audio_profile(profile)
+    assert public["has_api_key"] is True
+    assert "api_key_ciphertext" not in public
+    assert "api_key" not in public
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"base_url": "file:///etc/passwd"}, "HTTP"),
+        ({"base_url": "https://user:secret@example.com/v1"}, "credentials"),
+        ({"transcription_path": "https://evil.example/audio"}, "paths"),
+        ({"transcription_path": "/../admin"}, "parent traversal"),
+        ({"supports_input": False, "supports_output": False}, "input, output"),
+        ({"transcription_model": ""}, "Transcription model"),
+    ],
+)
+def test_audio_profile_rejects_unsafe_or_incomplete_configuration(changes, message):
+    with pytest.raises(ValueError, match=message):
+        audio_profiles.normalize_audio_profile(profile_payload(**changes))
+
+
+def test_audio_profile_can_be_input_only():
+    profile = audio_profiles.normalize_audio_profile(
+        profile_payload(supports_output=False, speech_model="")
+    )
+
+    assert profile["supports_input"] is True
+    assert profile["supports_output"] is False
+
+
+def test_saving_default_profile_clears_previous_default(monkeypatch):
+    calls = []
+
+    class Collection:
+        def update_many(self, query, update):
+            calls.append((query, update))
+
+        def insert_one(self, _item):
+            return None
+
+    monkeypatch.setattr(audio_profiles, "collection", Collection())
+    saved = audio_profiles.save_audio_profile(
+        audio_profiles.normalize_audio_profile(profile_payload(is_default=True))
+    )
+
+    assert saved["is_default"] is True
+    assert calls[0][0]["_id"]["$ne"] == saved["_id"]
+    assert calls[0][1]["$set"]["is_default"] is False

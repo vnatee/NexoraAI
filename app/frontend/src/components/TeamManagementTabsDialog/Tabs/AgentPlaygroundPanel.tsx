@@ -41,6 +41,7 @@ import {
     runAgentPlaygroundApi
 } from "../../../api";
 import { getToken } from "../../../authConfig";
+import { ManagedAudioInput } from "../../QuestionInput/ManagedAudioInput";
 
 type PlaygroundMessage = {
     role: "user" | "assistant";
@@ -466,6 +467,11 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                                     void run();
                                 }
                             }}
+                        />
+                        <ManagedAudioInput
+                            updateQuestion={setInput}
+                            getAccessToken={() => getToken(instance)}
+                            disabled={disabled || running}
                         />
                         <Tooltip title={mailMode === "live" ? "Save draft and run with live mail" : "Save draft and run with simulated mail"}>
                             <span>

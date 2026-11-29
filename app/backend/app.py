@@ -404,6 +404,17 @@ from mongo_table_connecters.document_processing import (
     save_routing_rule as save_document_routing_rule,
     serialize_provider as serialize_document_provider,
 )
+from core.audio_service import AudioServiceError, synthesize_speech, transcribe_audio
+from mongo_table_connecters.audio_profiles import (
+    delete_audio_profile,
+    ensure_audio_profile_indexes,
+    get_audio_profile,
+    list_audio_profiles,
+    normalize_audio_profile,
+    save_audio_profile,
+    serialize_audio_profile,
+)
+from mongo_table_connecters.audio_usage import ensure_audio_usage_indexes, record_audio_usage
 from core.knowledge_store import (
     AzureKnowledgeObjectStore,
     KnowledgeObjectNotFound,
@@ -664,7 +675,7 @@ from prepdocs import (
 from prepdocslib.filestrategy import UploadUserFileStrategy
 from prepdocslib.listfilestrategy import File
 from prepdocslib.docinteldb import insert_document_processing_usage
-from mongo_table_connecters.usage_analytics import get_usage_analytics, usage_cost_csv
+from mongo_table_connecters.usage_analytics import audio_usage_csv, get_usage_analytics, usage_cost_csv
 from mongo_table_connecters.usage_pricing import (
     create_price_profile,
     ensure_usage_pricing_indexes,
@@ -8069,6 +8080,157 @@ async def remove_messaging_binding(auth_claims: dict[str, Any]):
     return jsonify({"message": "Messaging binding deleted"})
 
 
+@bp.get("/audio/profiles")
+@authenticated
+async def audio_profiles(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    return jsonify([serialize_audio_profile(item) for item in list_audio_profiles()])
+
+
+@bp.get("/audio/options")
+@authenticated
+async def audio_options(auth_claims: dict[str, Any]):
+    user = _application_user_for_claims(auth_claims)
+    if not user or user.get("active", True) is False:
+        abort(403)
+    return jsonify([
+        {
+            "profile_id": str(item.get("_id") or ""),
+            "name": str(item.get("name") or ""),
+            "supports_input": item.get("supports_input") is not False,
+            "supports_output": item.get("supports_output") is not False,
+            "voice": str(item.get("voice") or ""),
+            "is_default": item.get("is_default") is True,
+        }
+        for item in sorted(list_audio_profiles(), key=lambda value: (value.get("is_default") is not True, str(value.get("name") or "")))
+        if item.get("enabled") is not False
+    ])
+
+
+@bp.post("/audio/profiles/save")
+@authenticated
+async def save_managed_audio_profile(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    try:
+        body = await request.get_json()
+        profile_id = str(body.get("profile_id") or "")
+        existing = get_audio_profile(profile_id) if profile_id else None
+        if profile_id and not existing:
+            return jsonify({"error": "Audio profile not found"}), 404
+        normalized = normalize_audio_profile(body, existing)
+        duplicate = next(
+            (
+                item
+                for item in list_audio_profiles()
+                if str(item.get("_id")) != profile_id
+                and str(item.get("name") or "").casefold() == normalized["name"].casefold()
+            ),
+            None,
+        )
+        if duplicate:
+            return jsonify({"error": "An audio profile with this name already exists"}), 409
+        item = save_audio_profile(normalized, profile_id)
+        return jsonify({"message": "Audio profile saved", "profile": serialize_audio_profile(item)})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@bp.post("/audio/profiles/delete")
+@authenticated
+async def remove_audio_profile(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    body = await request.get_json()
+    if not delete_audio_profile(str(body.get("profile_id") or "")):
+        return jsonify({"error": "Audio profile not found"}), 404
+    return jsonify({"message": "Audio profile deleted"})
+
+
+def _enabled_audio_profile(profile_id: object, capability: str) -> dict[str, Any]:
+    profile = get_audio_profile(str(profile_id or ""))
+    if not profile or profile.get("enabled") is False:
+        raise AudioServiceError("The selected audio profile is not available")
+    if profile.get(capability) is False:
+        raise AudioServiceError("The selected audio profile does not support this operation")
+    return profile
+
+
+@bp.post("/audio/transcriptions")
+@authenticated
+async def create_audio_transcription(auth_claims: dict[str, Any]):
+    try:
+        user = _application_user_for_claims(auth_claims)
+        if not user or user.get("active", True) is False:
+            abort(403)
+        form = await request.form
+        files = await request.files
+        audio_file = files.get("file")
+        if audio_file is None:
+            raise AudioServiceError("An audio file is required")
+        profile = _enabled_audio_profile(form.get("profile_id"), "supports_input")
+        content = audio_file.read()
+        if hasattr(content, "__await__"):
+            content = await content
+        result = await transcribe_audio(
+            profile,
+            filename=audio_file.filename or "audio",
+            content_type=audio_file.content_type or "application/octet-stream",
+            content=content,
+            language=str(form.get("language") or ""),
+        )
+        await asyncio.to_thread(
+            record_audio_usage,
+            operation="transcription",
+            profile=profile,
+            user=user,
+            audio_seconds=result["audio_seconds"],
+            input_bytes=result["input_bytes"],
+            latency_ms=result["latency_ms"],
+        )
+        return jsonify(result)
+    except AudioServiceError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@bp.post("/audio/speech")
+@authenticated
+async def create_audio_speech(auth_claims: dict[str, Any]):
+    try:
+        user = _application_user_for_claims(auth_claims)
+        if not user or user.get("active", True) is False:
+            abort(403)
+        body = await request.get_json()
+        if not isinstance(body, dict):
+            raise AudioServiceError("A JSON request body is required")
+        profile = _enabled_audio_profile(body.get("profile_id"), "supports_output")
+        result = await synthesize_speech(
+            profile,
+            text=str(body.get("text") or ""),
+            voice=str(body.get("voice") or ""),
+            response_format=str(body.get("response_format") or "mp3"),
+        )
+        await asyncio.to_thread(
+            record_audio_usage,
+            operation="speech",
+            profile=profile,
+            user=user,
+            characters=result["characters"],
+            output_bytes=result["output_bytes"],
+            latency_ms=result["latency_ms"],
+        )
+        response = await send_file(
+            BytesIO(result["content"]),
+            mimetype=result["content_type"],
+            as_attachment=False,
+            attachment_filename=f"speech.{str(body.get('response_format') or 'mp3')}",
+        )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Audio-Model"] = result["model"]
+        return response
+    except AudioServiceError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
 @bp.get("/document_processing/providers")
 @authenticated
 async def document_processing_providers(auth_claims: dict[str, Any]):
@@ -10697,6 +10859,26 @@ async def export_usage_analytics_csv(auth_claims: dict[str, Any]):
         return response
     except Exception as error:
         return error_response(error, "/usage-analytics/export.csv")
+
+
+@bp.get("/usage-analytics/audio-export.csv")
+@authenticated
+async def export_audio_usage_analytics_csv(auth_claims: dict[str, Any]):
+    try:
+        _scope, query, start, end, _bucket = _usage_report_context(auth_claims)
+        audio_query = dict(query)
+        if "group._id" in audio_query:
+            audio_query["team._id"] = audio_query.pop("group._id")
+        content = await asyncio.to_thread(audio_usage_csv, audio_query)
+        response = await make_response("\ufeff" + content)
+        response.headers["Content-Type"] = "text/csv; charset=utf-8"
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="audio-usage-{start.date()}-{end.date()}.csv"'
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except Exception as error:
+        return error_response(error, "/usage-analytics/audio-export.csv")
 
 
 @bp.get("/usage-price-catalog")
@@ -14071,6 +14253,8 @@ async def setup_clients():
         ensure_agent_invocation_job_indexes()
         ensure_knowledge_metadata_profile_indexes()
         ensure_user_mail_account_indexes()
+        ensure_audio_profile_indexes()
+        ensure_audio_usage_indexes()
 
     # Use the current user identity for keyless authentication to Azure services.
     # This assumes you use 'azd auth login' locally, and managed identity when deployed on Azure.

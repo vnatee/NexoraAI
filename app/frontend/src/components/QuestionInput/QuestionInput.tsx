@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import styles from "./QuestionInput.module.css";
 import { SpeechInput } from "./SpeechInput";
+import { ManagedAudioInput } from "./ManagedAudioInput";
 import { LoginContext } from "../../loginContext";
 import { requireLogin } from "../../authConfig";
 import { deleteChatDocumentApi, listChatDocumentsApi, uploadChatDocumentApi } from "../../api/api";
@@ -461,6 +462,7 @@ export const QuestionInput = ({
                     </Tooltip>
                 </div>
                 {showSpeechInput && <SpeechInput updateQuestion={setQuestion} />}
+                <ManagedAudioInput updateQuestion={setQuestion} getAccessToken={getAccessToken} disabled={disableRequiredAccessControl} />
             </Stack>
         </div>
     );

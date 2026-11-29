@@ -1406,6 +1406,20 @@ export async function exportUsageAnalyticsCsvApi(idToken: string, params: UsageA
     return response.blob();
 }
 
+export async function exportAudioUsageCsvApi(idToken: string, params: UsageAnalyticsParams): Promise<Blob> {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => { if (value) query.set(key, value); });
+    const response = await fetch(`/usage-analytics/audio-export.csv?${query.toString()}`, {
+        method: "GET",
+        headers: await getHeaders(idToken)
+    });
+    if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.error || `Exporting audio usage CSV failed (${response.status})`);
+    }
+    return response.blob();
+}
+
 export async function listUsagePriceProfilesApi(idToken: string): Promise<UsagePriceProfile[]> {
     const response = await fetch("/usage-price-catalog", { headers: await getHeaders(idToken) });
     const payload = await response.json().catch(() => ({}));
@@ -3355,6 +3369,42 @@ export const save_document_processing_routing_rule = (payload: any, token: strin
 export const delete_document_processing_routing_rule = (rule_id: string, token: string) => documentProcessingRequest("/document_processing/routing-rules/delete", token, { rule_id });
 export const explain_document_processing_route = (payload: any, token: string) => documentProcessingRequest("/document_processing/explain-route", token, payload);
 export const get_document_processing_upload_options = (token: string) => documentProcessingRequest("/document_processing/upload-options", token);
+
+async function audioRequest(path: string, idToken: string, body?: unknown) {
+    const response = await fetch(path, {
+        method: body ? "POST" : "GET",
+        headers: { ...(await getHeaders(idToken)), ...(body ? { "Content-Type": "application/json" } : {}) },
+        body: body ? JSON.stringify(body) : undefined
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "Audio request failed");
+    return result;
+}
+export const get_audio_profiles = (token: string) => audioRequest("/audio/profiles", token);
+export const get_audio_options = (token: string) => audioRequest("/audio/options", token);
+export const save_audio_profile = (payload: unknown, token: string) => audioRequest("/audio/profiles/save", token, payload);
+export const delete_audio_profile = (profile_id: string, token: string) => audioRequest("/audio/profiles/delete", token, { profile_id });
+export async function transcribeAudioApi(file: File, profileId: string, idToken: string): Promise<{ text: string }> {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("profile_id", profileId);
+    const response = await fetch("/audio/transcriptions", { method: "POST", headers: await getHeaders(idToken), body: form });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "Audio transcription failed");
+    return result;
+}
+export async function synthesizeAudioApi(text: string, profileId: string, idToken: string): Promise<Blob> {
+    const response = await fetch("/audio/speech", {
+        method: "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ text, profile_id: profileId, response_format: "mp3" })
+    });
+    if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || "Speech generation failed");
+    }
+    return response.blob();
+}
 
 // ─── Chart Capability Binding ────────────────────────────────────────────────
 // ⭐ CHART CAPABILITY: CRUD สำหรับผูก "ความสามารถสร้างกราฟ" เข้ากับ agent

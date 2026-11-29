@@ -3059,3 +3059,36 @@ run was stopped at 17% after
 contain the previously introduced `storageUrl` field; later fixtures also tried
 to reach a live MongoDB during app startup. These failures are outside this
 slice, while no focused Playground, runtime, mail, or authorization test fails.
+
+## 2026-11-29: Audio profiles and Phase 1 Agent audio
+
+Work is in progress on branch `feature/audio-profiles`. System administrators
+can manage encrypted OpenAI-compatible Audio Profiles for speech-to-text and
+text-to-speech, including a single Default profile and optional USD prices per
+transcription minute and per one million speech characters. The provider
+boundary accepts external gateways or local speech servers and does not depend
+on the LLM provider implementation, leaving the planned LiteLLM migration open.
+
+Authenticated Chat and Agent Playground inputs show record and audio-upload
+controls only when an enabled Default profile supports transcription. Supported
+inputs are MP3, M4A/MP4, OGG, WAV, and WebM, limited to 25 MB and checked by
+declared type, extension, and file signature. The transcription is inserted
+into the editable message; it is not sent automatically. The backend also has
+an authenticated text-to-speech endpoint, but the response playback control is
+not yet exposed in the UI.
+
+Audio Usage Analytics records only operation, profile/provider/model, managed
+User/Team/Agent identifiers, duration when reported by the provider, character
+count, byte counts, latency, and a price snapshot. It never stores audio,
+transcripts, prompts, responses, API keys, or provider error bodies. The Usage
+Analytics UI includes an Audio tab and a content-free raw Audio CSV export.
+Transcription calls whose compatible provider does not report duration remain
+explicitly unpriced rather than estimating an inaccurate duration.
+
+Focused audio, usage, and speech regression validation passes (`34 passed`,
+`105 deselected`). TypeScript checking and the memory-safe production build
+pass. The regular source-map build was killed during chunk rendering by local
+memory pressure, consistent with the documented build constraint. Live browser
+acceptance against a real STT/TTS service remains outstanding, as do per-Agent
+Audio Profile overrides, response playback, LINE/audio-channel handling, and
+audio attachments in conversation history.

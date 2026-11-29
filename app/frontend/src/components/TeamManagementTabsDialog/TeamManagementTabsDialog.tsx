@@ -50,6 +50,7 @@ import { useNotification } from "../../utill/NotificationProvider";
 import { TeamManagement } from "../TeamManagement/TeamManagement";
 import { IntegrationManagementPage } from "./Tabs/IntegrationManagementPage";
 import { DocumentProcessingPage } from "./Tabs/DocumentProcessingPage";
+import { AudioProfilesPage } from "./Tabs/AudioProfilesPage";
 import { LLMProviderManagement } from "../LLMProviderManagement";
 import { EmbeddingProfileManagement } from "../EmbeddingProfileManagement/EmbeddingProfileManagement";
 import { AgentAuditManagement } from "../AgentAuditManagement";
@@ -329,6 +330,16 @@ export function TeamManagementTabsDialog({ open, onClose, is_sys_admin, selectTe
             element: <DocumentProcessingPage />
         },
         {
+            id: "audio-profiles",
+            label: "Audio profiles",
+            permission: [],
+            group: "system",
+            scope: "system",
+            systemAdminOnly: true,
+            selfPadded: true,
+            element: <AudioProfilesPage />
+        },
+        {
             id: "agent-audit",
             label: "Agent audit",
             permission: ["Manage users", "Manage teams"],
@@ -411,7 +422,7 @@ export function TeamManagementTabsDialog({ open, onClose, is_sys_admin, selectTe
             permission: [],
             group: "insights",
             scope: "both",
-            element: <Stack spacing={2} alignItems="flex-start"><Typography variant="h6">{canViewSystemDashboard || canViewTeamDashboard ? "Usage Analytics" : "My Usage"}</Typography><Typography color="text.secondary">Review governed LLM-token and document-processing activity without storing prompt or response content.</Typography><Button variant="contained" startIcon={<AnalyticsOutlinedIcon />} onClick={() => setUsageAnalyticsOpen(true)}>Open {canViewSystemDashboard || canViewTeamDashboard ? "Usage Analytics" : "My Usage"}</Button></Stack>
+            element: <Stack spacing={2} alignItems="flex-start"><Typography variant="h6">{canViewSystemDashboard || canViewTeamDashboard ? "Usage Analytics" : "My Usage"}</Typography><Typography color="text.secondary">Review governed LLM-token, document-processing, and audio activity without storing prompt, response, transcript, or audio content.</Typography><Button variant="contained" startIcon={<AnalyticsOutlinedIcon />} onClick={() => setUsageAnalyticsOpen(true)}>Open {canViewSystemDashboard || canViewTeamDashboard ? "Usage Analytics" : "My Usage"}</Button></Stack>
         },
         {
             id: "feedback-dashboard",

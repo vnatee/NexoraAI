@@ -14,6 +14,7 @@ db = get_database()
 llm_collection = db["users_usage"]
 document_collection = db["document_processing_usage"]
 legacy_document_collection = db["doc_intel_usage"]
+audio_collection = db["audio_usage"]
 
 
 def _integer(value: Any) -> int:
@@ -116,6 +117,7 @@ def _route_label(route_type: str) -> str:
 def aggregate_usage(
     llm_records: Iterable[dict[str, Any]],
     document_records: Iterable[dict[str, Any]],
+    audio_records: Iterable[dict[str, Any]] = (),
     *,
     bucket: str = "day",
     agent_id: str = "",
@@ -137,6 +139,14 @@ def aggregate_usage(
         "documents": 0,
         "processed_pages": 0,
         "processing_duration_ms": 0,
+        "audio_requests": 0,
+        "transcription_seconds": 0.0,
+        "speech_characters": 0,
+        "audio_input_bytes": 0,
+        "audio_output_bytes": 0,
+        "audio_latency_ms": 0,
+        "audio_estimated_cost_usd": 0.0,
+        "unpriced_audio_requests": 0,
         **_cost_fields(),
     }
     timeline: dict[str, dict[str, Any]] = {}
@@ -151,6 +161,9 @@ def aggregate_usage(
     }
     document_options: dict[str, dict[str, str]] = {
         key: {} for key in ("providers", "profiles", "file_types", "scopes", "teams", "users")
+    }
+    audio_breakdowns: dict[str, dict[str, dict[str, Any]]] = {
+        key: {} for key in ("operations", "providers", "models", "profiles", "teams", "users")
     }
     team_labels = team_labels or {}
     price_profiles = price_profiles or []
@@ -188,6 +201,28 @@ def aggregate_usage(
         row["documents"] += 1
         row["processed_pages"] += pages
         row["processing_duration_ms"] += duration
+
+    def add_audio_breakdown(kind: str, key: str, label: str, record: dict[str, Any]) -> None:
+        normalized_key = key or "unknown"
+        row = audio_breakdowns[kind].setdefault(normalized_key, {
+            "key": normalized_key,
+            "label": label or "Unknown",
+            "requests": 0,
+            "transcription_seconds": 0.0,
+            "speech_characters": 0,
+            "latency_ms": 0,
+            "estimated_cost_usd": 0.0,
+            "unpriced_requests": 0,
+        })
+        row["requests"] += 1
+        row["transcription_seconds"] += float(record.get("audio_seconds") or 0)
+        row["speech_characters"] += _integer(record.get("characters"))
+        row["latency_ms"] += _integer(record.get("latency_ms"))
+        pricing = record.get("pricing") if isinstance(record.get("pricing"), dict) else {}
+        if pricing.get("estimated_cost_usd") is None:
+            row["unpriced_requests"] += 1
+        else:
+            row["estimated_cost_usd"] += float(pricing["estimated_cost_usd"])
 
     for record in llm_records:
         metadata = record.get("metadata") if isinstance(record.get("metadata"), dict) else {}
@@ -322,8 +357,65 @@ def aggregate_usage(
             duration=duration,
         )
 
+    for record in audio_records:
+        record_provider = str(record.get("provider") or "Unknown")
+        record_model = str(record.get("model") or "Unknown")
+        if provider and record_provider != provider:
+            continue
+        if model and record_model != model:
+            continue
+        record_agent = record.get("agent") if isinstance(record.get("agent"), dict) else {}
+        if agent_id and str(record_agent.get("_id") or "") != agent_id:
+            continue
+        operation = str(record.get("operation") or "unknown")
+        seconds = max(0.0, float(record.get("audio_seconds") or 0))
+        characters = _integer(record.get("characters"))
+        latency = _integer(record.get("latency_ms"))
+        pricing = record.get("pricing") if isinstance(record.get("pricing"), dict) else {}
+        cost = pricing.get("estimated_cost_usd")
+        overview["audio_requests"] += 1
+        overview["transcription_seconds"] += seconds
+        overview["speech_characters"] += characters
+        overview["audio_input_bytes"] += _integer(record.get("input_bytes"))
+        overview["audio_output_bytes"] += _integer(record.get("output_bytes"))
+        overview["audio_latency_ms"] += latency
+        if cost is None:
+            overview["unpriced_audio_requests"] += 1
+        else:
+            overview["audio_estimated_cost_usd"] += float(cost)
+        period = _bucket_key(record.get("create_at"), bucket)
+        point = timeline.setdefault(period, {
+            "period": period,
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "reasoning_tokens": 0,
+            "total_tokens": 0,
+            "documents": 0,
+            "processed_pages": 0,
+            **_cost_fields(),
+        })
+        point["audio_requests"] = int(point.get("audio_requests") or 0) + 1
+        point["transcription_seconds"] = float(point.get("transcription_seconds") or 0) + seconds
+        point["speech_characters"] = int(point.get("speech_characters") or 0) + characters
+        point["audio_estimated_cost_usd"] = float(point.get("audio_estimated_cost_usd") or 0) + float(cost or 0)
+        profile = record.get("profile") if isinstance(record.get("profile"), dict) else {}
+        team = record.get("team") if isinstance(record.get("team"), dict) else {}
+        user = record.get("user") if isinstance(record.get("user"), dict) else {}
+        for kind, key, label in (
+            ("operations", operation, operation.title()),
+            ("providers", record_provider, record_provider),
+            ("models", record_model, record_model),
+            ("profiles", str(profile.get("_id") or ""), str(profile.get("name") or "")),
+            ("teams", str(team.get("_id") or ""), str(team.get("name") or "No team")),
+            ("users", str(user.get("_id") or ""), str(user.get("name") or "Unknown")),
+        ):
+            add_audio_breakdown(kind, key, label, record)
+
     for target in [overview, *timeline.values()]:
         _finalize_cost(target)
+        if "audio_estimated_cost_usd" in target:
+            target["audio_estimated_cost_usd"] = round(float(target["audio_estimated_cost_usd"]), 8)
     for rows in breakdowns.values():
         for target in rows.values():
             _finalize_cost(target)
@@ -334,6 +426,10 @@ def aggregate_usage(
         "breakdowns": {kind: _breakdown_rows(rows) for kind, rows in breakdowns.items()},
         "document_breakdowns": {kind: _document_breakdown_rows(rows) for kind, rows in document_breakdowns.items()},
         "document_providers": _document_breakdown_rows(document_breakdowns["providers"]),
+        "audio_breakdowns": {
+            kind: sorted(rows.values(), key=lambda item: (-item["requests"], item["label"].lower()))
+            for kind, rows in audio_breakdowns.items()
+        },
         "filter_options": {
             kind: [{"value": key, "label": label} for key, label in sorted(values.items(), key=lambda item: item[1].lower())]
             for kind, values in options.items()
@@ -358,6 +454,10 @@ def get_usage_analytics(
     document_scope: str = "",
 ) -> dict[str, Any]:
     llm_records = list(llm_collection.find(query).sort("create_at", 1))
+    audio_query = dict(query)
+    if "group._id" in audio_query:
+        audio_query["team._id"] = audio_query.pop("group._id")
+    audio_records = list(audio_collection.find(audio_query).sort("create_at", 1))
     document_query = dict(query)
     if "group._id" in document_query:
         document_query["team._id"] = document_query.pop("group._id")
@@ -386,6 +486,7 @@ def get_usage_analytics(
     return aggregate_usage(
         llm_records,
         document_records,
+        audio_records,
         bucket=bucket,
         agent_id=agent_id,
         provider=provider,
@@ -480,4 +581,50 @@ def usage_cost_csv(
                 "pricing_basis": cost.get("pricing_basis"),
             }
             writer.writerow({key: _csv_value(value) for key, value in row.items()})
+    return output.getvalue()
+
+
+def audio_usage_csv(query: dict[str, Any]) -> str:
+    output = io.StringIO()
+    fields = [
+        "timestamp", "usage_event_id", "operation", "team_id", "team_name",
+        "user_id", "user_name", "agent_id", "agent_name", "profile_id",
+        "profile_name", "provider", "model", "audio_seconds", "characters",
+        "input_bytes", "output_bytes", "latency_ms", "pricing_status",
+        "estimated_cost_usd", "pricing_basis", "unit_price", "currency",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fields)
+    writer.writeheader()
+    for record in audio_collection.find(query).sort("create_at", 1):
+        user = record.get("user") if isinstance(record.get("user"), dict) else {}
+        team = record.get("team") if isinstance(record.get("team"), dict) else {}
+        agent = record.get("agent") if isinstance(record.get("agent"), dict) else {}
+        profile = record.get("profile") if isinstance(record.get("profile"), dict) else {}
+        pricing = record.get("pricing") if isinstance(record.get("pricing"), dict) else {}
+        cost = pricing.get("estimated_cost_usd")
+        writer.writerow({key: _csv_value(value) for key, value in {
+            "timestamp": record.get("create_at"),
+            "usage_event_id": record.get("_id"),
+            "operation": record.get("operation"),
+            "team_id": team.get("_id"),
+            "team_name": team.get("name"),
+            "user_id": user.get("_id"),
+            "user_name": user.get("name"),
+            "agent_id": agent.get("_id"),
+            "agent_name": agent.get("name"),
+            "profile_id": profile.get("_id"),
+            "profile_name": profile.get("name"),
+            "provider": record.get("provider"),
+            "model": record.get("model"),
+            "audio_seconds": record.get("audio_seconds"),
+            "characters": record.get("characters"),
+            "input_bytes": record.get("input_bytes"),
+            "output_bytes": record.get("output_bytes"),
+            "latency_ms": record.get("latency_ms"),
+            "pricing_status": "priced" if cost is not None else "unpriced",
+            "estimated_cost_usd": cost,
+            "pricing_basis": pricing.get("basis"),
+            "unit_price": pricing.get("unit_price"),
+            "currency": pricing.get("currency"),
+        }.items()})
     return output.getvalue()
