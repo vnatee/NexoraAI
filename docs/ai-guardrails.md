@@ -1,7 +1,7 @@
 # AI guardrails
 
 NexoraAI applies a provider-independent guardrail layer before and after model
-execution. The same policy is used by Legacy and LangGraph Agents, so selecting
+execution. The same policy is used by Knowledge and Agentic Agents, so selecting
 Azure OpenAI, OpenAI-compatible, or a local model does not bypass the controls.
 
 ## Implemented controls
@@ -29,7 +29,7 @@ avoid blocking ordinary security, health, or policy discussion. It is not a
 replacement for a multilingual semantic safety model.
 
 Input is checked before attachment retrieval or model execution. Retrieved
-Knowledge text, temporary document excerpts, and LangGraph tool results are
+Knowledge text, temporary document excerpts, and Agentic tool results are
 treated as untrusted data; high-confidence embedded instruction patterns are
 neutralized before they can be consumed as instructions. Output filtering is
 performed before response text is released to the client. A policy configured

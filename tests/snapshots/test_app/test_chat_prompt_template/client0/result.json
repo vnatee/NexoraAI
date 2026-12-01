@@ -15,22 +15,6 @@
                         "role": "system"
                     },
                     {
-                        "content": "How did crypto do last year?",
-                        "role": "user"
-                    },
-                    {
-                        "content": "Summarize Cryptocurrency Market Dynamics from last year",
-                        "role": "assistant"
-                    },
-                    {
-                        "content": "What are my health plans?",
-                        "role": "user"
-                    },
-                    {
-                        "content": "Show available health plans",
-                        "role": "assistant"
-                    },
-                    {
                         "content": "Generate search query for: What is the capital of France?",
                         "role": "user"
                     }
@@ -78,7 +62,8 @@
                         "score": 0.03279569745063782,
                         "search_agent_query": null,
                         "sourcefile": "Benefit_Options.pdf",
-                        "sourcepage": "Benefit_Options-2.pdf"
+                        "sourcepage": "Benefit_Options-2.pdf",
+                        "storageUrl": null
                     }
                 ],
                 "props": null,

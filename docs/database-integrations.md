@@ -1,6 +1,6 @@
 # Database integrations
 
-NexoraAI agents can use team-managed database connections through the LangGraph runtime. Each enabled database binding becomes a separate tool, so an agent only sees the connections explicitly assigned to it.
+InsightSphere Agentic Agents can use Team-managed database connections. Each enabled database binding becomes a separate governed tool, so an Agent sees only connections explicitly assigned to it.
 
 ## Supported databases
 
@@ -41,7 +41,7 @@ Paths outside that directory, missing files, and file extensions other than `.db
 2. In Agent Management, enable **External Database**.
 3. Bind one or more connections to the agent and give each a clear alias and optional trigger keywords.
 4. Configure the binding's **Database Query Profile**.
-5. Use the LangGraph runtime for that agent.
+5. Select **Agentic Agent (Tools & Workflows)** for that Agent.
 
 An unassigned connection is configuration-only: the backend rejects Agent
 bindings until it has been assigned to the same Team as the Agent.
@@ -68,7 +68,7 @@ The profile belongs to the agent/database binding rather than the shared connect
 - **Glossary** maps user language to database concepts and expressions.
 - **Verified Query Examples** contains reviewed question/query pairs that guide query planning.
 
-Every database tool run must inspect the schema before querying. SQL schema results include columns, primary keys, and foreign keys. The query is then validated against both the read-only policy and the binding's allowed-object list. Database errors are returned to the LangGraph loop so the model can correct a query within the runtime iteration limit.
+Every database tool run must inspect the schema before querying. SQL schema results include columns, primary keys, and foreign keys. The query is then validated against both the read-only policy and the binding's allowed-object list. Database errors are returned to the Agentic execution loop so the model can correct a query within the iteration limit.
 
 ## Read-only safety
 

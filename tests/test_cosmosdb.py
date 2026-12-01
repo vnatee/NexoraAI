@@ -333,6 +333,16 @@ async def test_chathistory_getitem_error_runtime(auth_public_documents_client, m
 @pytest.mark.asyncio
 async def test_chathistory_deleteitem(auth_public_documents_client, monkeypatch):
 
+    async def mock_delete_conversation_dependencies(owner_id, conversation_id):
+        assert owner_id == "OID_X"
+        assert conversation_id == "123"
+        return 0
+
+    monkeypatch.setattr(
+        "chat_history.cosmosdb._delete_conversation_dependencies",
+        mock_delete_conversation_dependencies,
+    )
+
     def mock_query_items(container_proxy, query, **kwargs):
         assert "c.entra_oid = @entra_oid" in query
         assert {item["name"]: item["value"] for item in kwargs["parameters"]}["@entra_oid"] == "OID_X"

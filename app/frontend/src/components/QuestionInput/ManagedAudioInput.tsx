@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Spinner, Tooltip } from "@fluentui/react-components";
-import { Mic24Filled, Mic24Regular } from "@fluentui/react-icons";
+import { Mic24Regular, RecordStop24Filled } from "@fluentui/react-icons";
 
 import { get_audio_options, transcribeAudioApi } from "../../api/api";
+import { PreparedAudioInput } from "../../api/models";
 
 type AudioOption = {
     profile_id: string;
@@ -12,19 +13,23 @@ type AudioOption = {
 };
 
 export function ManagedAudioInput({
-    updateQuestion,
     getAccessToken,
     agentId,
+    conversationId,
+    scope = "chat",
     disabled = false,
     onAvailabilityChange,
-    registerAudioFileHandler
+    registerAudioFileHandler,
+    onRecordingReady
 }: {
-    updateQuestion: React.Dispatch<React.SetStateAction<string>>;
     getAccessToken?: () => Promise<string | undefined>;
     agentId?: string;
+    conversationId: string;
+    scope?: "chat" | "playground";
     disabled?: boolean;
     onAvailabilityChange?: (available: boolean) => void;
-    registerAudioFileHandler?: (handler: ((file: File) => Promise<void>) | null) => void;
+    registerAudioFileHandler?: (handler: ((file: File, persist: boolean) => Promise<{ text?: string; attachment?: PreparedAudioInput }>) | null) => void;
+    onRecordingReady?: (file: File) => void;
 }) {
     const [profile, setProfile] = useState<AudioOption | null>(null);
     const [recording, setRecording] = useState(false);
@@ -55,17 +60,21 @@ export function ManagedAudioInput({
         };
     }, [getAccessToken, agentId]);
 
-    const submit = useCallback(async (blob: Blob) => {
+    const requestTranscription = useCallback(async (audioFile: File, persist: boolean) => {
         if (!profile) throw new Error("Select an Audio Profile for this Agent before adding audio.");
         setBusy(true);
         setError("");
         try {
             const token = await getAccessToken?.();
             if (!token) throw new Error("Authentication is required");
-            const mimeType = blob.type.split(";", 1)[0] || "audio/webm";
-            const extension = mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "m4a" : "webm";
-            const result = await transcribeAudioApi(new File([blob], `recording.${extension}`, { type: mimeType }), profile.profile_id, token, agentId);
-            updateQuestion(current => current ? `${current.trim()} ${result.text}` : result.text);
+            return await transcribeAudioApi(
+                audioFile,
+                profile.profile_id,
+                token,
+                agentId,
+                persist ? conversationId : undefined,
+                scope
+            );
         } catch (reason) {
             const failure = reason instanceof Error ? reason : new Error("Audio transcription failed");
             setError(failure.message);
@@ -73,17 +82,17 @@ export function ManagedAudioInput({
         } finally {
             setBusy(false);
         }
-    }, [agentId, getAccessToken, profile, updateQuestion]);
+    }, [agentId, conversationId, getAccessToken, profile, scope]);
 
     useEffect(() => {
         const available = Boolean(profile?.supports_input);
         onAvailabilityChange?.(available);
-        registerAudioFileHandler?.(available ? (file: File) => submit(file) : null);
+        registerAudioFileHandler?.(available ? requestTranscription : null);
         return () => {
             onAvailabilityChange?.(false);
             registerAudioFileHandler?.(null);
         };
-    }, [onAvailabilityChange, profile, registerAudioFileHandler, submit]);
+    }, [onAvailabilityChange, profile, registerAudioFileHandler, requestTranscription]);
 
     const toggleRecording = async () => {
         if (recording) {
@@ -106,8 +115,10 @@ export function ManagedAudioInput({
         next.onstop = () => {
             media.getTracks().forEach(track => track.stop());
             stream.current = null;
-            const blob = new Blob(chunks.current, { type: next.mimeType || "audio/webm" });
-            void submit(blob).catch(() => undefined);
+            const mimeType = (next.mimeType || "audio/webm").split(";", 1)[0];
+            const extension = mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "m4a" : "webm";
+            const file = new File(chunks.current, `recording.${extension}`, { type: mimeType });
+            onRecordingReady?.(file);
         };
         recorder.current = next;
         next.start();
@@ -119,8 +130,16 @@ export function ManagedAudioInput({
         && Boolean(navigator.mediaDevices)
         && typeof MediaRecorder !== "undefined";
     return <>
-        {recordingAvailable && <Tooltip content={error || (recording ? "Stop and transcribe" : `Record audio with ${profile.name}`)} relationship="label">
-            <Button size="large" appearance={recording ? "primary" : "subtle"} icon={busy ? <Spinner size="tiny" /> : recording ? <Mic24Filled /> : <Mic24Regular />} disabled={disabled || busy} onClick={() => void toggleRecording()} />
+        {recordingAvailable && <Tooltip content={error || (busy ? "Transcribing audio" : recording ? "Stop recording" : "Record audio")} relationship="label">
+            <Button
+                size="large"
+                appearance={recording ? "primary" : "subtle"}
+                aria-label={recording ? "Stop recording" : "Record audio"}
+                style={recording ? { backgroundColor: "#d13438", color: "#ffffff" } : undefined}
+                icon={busy ? <Spinner size="tiny" /> : recording ? <RecordStop24Filled /> : <Mic24Regular />}
+                disabled={disabled || busy}
+                onClick={() => void toggleRecording()}
+            />
         </Tooltip>}
     </>;
 }

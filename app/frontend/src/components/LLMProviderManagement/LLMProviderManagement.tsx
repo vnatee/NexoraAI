@@ -45,6 +45,7 @@ import {
     createLLMProviderApi,
     deleteLLMProviderApi,
     getAIGatewaySettingsApi,
+    getLicenseStatusApi,
     listLLMProvidersApi,
     testLLMProviderApi,
     updateLLMProviderApi
@@ -69,6 +70,7 @@ const vendorOptions: { id: LLMVendor; label: string; provider: LLMProviderAdapte
     { id: "google_gemini", label: "Google Gemini", provider: "openai_compatible", defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", requiresApiKey: true },
     { id: "anthropic_claude", label: "Anthropic Claude", provider: "openai_compatible", defaultBaseUrl: "https://api.anthropic.com/v1/", requiresApiKey: true },
     { id: "ollama", label: "Ollama (Local)", provider: "openai_compatible", defaultBaseUrl: "http://localhost:11434/v1/" },
+    { id: "gpustack", label: "GPUStack (Private AI)", provider: "openai_compatible", defaultBaseUrl: "http://gpustack:80/v1" },
     { id: "groq", label: "Groq", provider: "openai_compatible", defaultBaseUrl: "https://api.groq.com/openai/v1", requiresApiKey: true },
     { id: "openrouter", label: "OpenRouter", provider: "openai_compatible", defaultBaseUrl: "https://openrouter.ai/api/v1", requiresApiKey: true },
     { id: "mistral", label: "Mistral AI", provider: "openai_compatible", defaultBaseUrl: "https://api.mistral.ai/v1", requiresApiKey: true },
@@ -172,6 +174,7 @@ export function LLMProviderManagement() {
     const { instance } = useMsal();
     const [providers, setProviders] = useState<ManagedLLMProvider[]>([]);
     const [gatewaySettings, setGatewaySettings] = useState<AIGatewaySettings | null>(null);
+    const [featureAccess, setFeatureAccess] = useState<Record<string, boolean> | null>(null);
     const [activeTab, setActiveTab] = useState<"overview" | "providers" | "gateways" | "private">("overview");
     const [loading, setLoading] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -193,9 +196,13 @@ export function LLMProviderManagement() {
         try {
             const token = await getToken(instance);
             if (!token) throw new Error("No authentication token");
+            const license = await getLicenseStatusApi(token);
+            setFeatureAccess(license.feature_access);
+            const builtInEnabled = license.feature_access?.["runtime.builtin"] !== false;
+            const gatewayEnabled = license.feature_access?.["runtime.enterprise_gateway"] !== false;
             const [providerRecords, gateway] = await Promise.all([
-                listLLMProvidersApi(token),
-                getAIGatewaySettingsApi(token)
+                builtInEnabled ? listLLMProvidersApi(token) : Promise.resolve([]),
+                gatewayEnabled ? getAIGatewaySettingsApi(token) : Promise.resolve(null)
             ]);
             setProviders(providerRecords);
             setGatewaySettings(gateway);
@@ -209,6 +216,28 @@ export function LLMProviderManagement() {
     useEffect(() => {
         loadProviders();
     }, [instance]);
+
+    const builtInLicensed = featureAccess?.["runtime.builtin"] !== false;
+    const enterpriseGatewayLicensed = featureAccess?.["runtime.enterprise_gateway"] !== false;
+    const privateAiLicensed = featureAccess?.["runtime.private_ai"] !== false;
+    const primaryRuntimeTab: "providers" | "gateways" | "private" | null =
+        gatewaySettings?.mode === "external" && enterpriseGatewayLicensed
+            ? "gateways"
+            : builtInLicensed
+              ? "providers"
+              : enterpriseGatewayLicensed
+                ? "gateways"
+                : privateAiLicensed
+                  ? "private"
+                  : null;
+
+    useEffect(() => {
+        if ((activeTab === "providers" && !builtInLicensed)
+            || (activeTab === "gateways" && !enterpriseGatewayLicensed)
+            || (activeTab === "private" && !privateAiLicensed)) {
+            setActiveTab("overview");
+        }
+    }, [activeTab, builtInLicensed, enterpriseGatewayLicensed, privateAiLicensed]);
 
     const filteredProviders = useMemo(() => {
         const query = search.trim().toLowerCase();
@@ -357,16 +386,16 @@ export function LLMProviderManagement() {
                     aria-label="AI runtime configuration sections"
                 >
                     <Tab value="overview" label="Routing Overview" icon={<AccountTreeIcon />} iconPosition="start" />
-                    <Tab value="providers" label="Built-in Providers" icon={<SmartToyIcon />} iconPosition="start" />
-                    <Tab value="gateways" label="Enterprise Gateways" icon={<HubIcon />} iconPosition="start" />
-                    <Tab value="private" label="Private LLM Infrastructure" icon={<DnsIcon />} iconPosition="start" />
+                    {builtInLicensed && <Tab value="providers" label="Built-in Providers" icon={<SmartToyIcon />} iconPosition="start" />}
+                    {enterpriseGatewayLicensed && <Tab value="gateways" label="Enterprise Gateways" icon={<HubIcon />} iconPosition="start" />}
+                    {privateAiLicensed && <Tab value="private" label="Private LLM Infrastructure" icon={<DnsIcon />} iconPosition="start" />}
                 </Tabs>
             </Paper>
 
             {activeTab === "overview" && (
                 <Stack spacing={2}>
                     <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 2 }}>
-                        <Paper variant="outlined" sx={{ p: 2.5 }}>
+                        {builtInLicensed && <Paper variant="outlined" sx={{ p: 2.5 }}>
                             <Typography variant="overline" color="text.secondary">Active routing mode</Typography>
                             <Stack direction="row" spacing={1} alignItems="center" mt={0.5}>
                                 <Typography variant="h6">{gatewaySettings?.mode === "external" ? "External AI Gateway" : gatewaySettings?.mode === "direct_development" ? "Direct Development" : "Built-in Gateway"}</Typography>
@@ -375,13 +404,13 @@ export function LLMProviderManagement() {
                             <Typography variant="body2" color="text.secondary" mt={1}>
                                 {gatewaySettings?.mode === "external" ? `${gatewaySettings.name || "Enterprise Gateway"} is the enforced runtime path.` : "Managed provider connections supply the runtime models."}
                             </Typography>
-                        </Paper>
-                        <Paper variant="outlined" sx={{ p: 2.5 }}>
+                        </Paper>}
+                        {enterpriseGatewayLicensed && <Paper variant="outlined" sx={{ p: 2.5 }}>
                             <Typography variant="overline" color="text.secondary">Built-in providers</Typography>
                             <Typography variant="h4" mt={0.5}>{providers.length}</Typography>
                             <Typography variant="body2" color="text.secondary">{providers.filter(provider => provider.enabled).length} enabled configuration records</Typography>
                             {gatewaySettings?.mode === "external" && <Chip size="small" sx={{ mt: 1 }} label="Configured · Inactive at runtime" />}
-                        </Paper>
+                        </Paper>}
                         <Paper variant="outlined" sx={{ p: 2.5 }}>
                             <Typography variant="overline" color="text.secondary">Enterprise model proxies</Typography>
                             <Typography variant="h4" mt={0.5}>{gatewaySettings?.proxies?.length ?? gatewaySettings?.models?.length ?? 0}</Typography>
@@ -389,21 +418,21 @@ export function LLMProviderManagement() {
                         </Paper>
                     </Box>
                     <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-                        <Button variant="contained" onClick={() => setActiveTab(gatewaySettings?.mode === "external" ? "gateways" : "providers")}>
+                        <Button variant="contained" disabled={!primaryRuntimeTab} onClick={() => primaryRuntimeTab && setActiveTab(primaryRuntimeTab)}>
                             Configure active runtime
                         </Button>
-                        <Button variant="outlined" onClick={() => setActiveTab("gateways")}>Manage enterprise gateways</Button>
+                        {enterpriseGatewayLicensed && <Button variant="outlined" onClick={() => setActiveTab("gateways")}>Manage enterprise gateways</Button>}
                     </Stack>
                 </Stack>
             )}
 
-            {activeTab === "gateways" && <AIGatewayManagement onChanged={() => void loadProviders()} />}
+            {activeTab === "gateways" && enterpriseGatewayLicensed && <AIGatewayManagement onChanged={() => void loadProviders()} />}
 
-            {activeTab === "private" && (
+            {activeTab === "private" && privateAiLicensed && (
                 <PrivateLLMManagement onConfigureGateway={() => setActiveTab("gateways")} />
             )}
 
-            {activeTab === "providers" && (<>
+            {activeTab === "providers" && builtInLicensed && (<>
 
             {builtInInactive && (
                 <Alert severity="info">

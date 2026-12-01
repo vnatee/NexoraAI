@@ -570,7 +570,7 @@ export function AgentManagementPage({ team, isSystemAdmin = false, onAgentsChang
                         {filteredAgents.map(agent => {
                             const modelDisplay = getAgentModelDisplay(agent);
                             const description = agent.prompt?.task?.trim() || agent.prompt?.role?.trim() || "No description provided.";
-                            const runtime = agent.config?.runtime === "langgraph" ? "LangGraph" : "Legacy";
+                            const agentMode = agent.config?.agent_mode === "agentic" ? "Agentic" : "Knowledge";
                             return (
                                 <Paper
                                     key={agent._id}
@@ -600,8 +600,8 @@ export function AgentManagementPage({ team, isSystemAdmin = false, onAgentsChang
                                 >
                                     <Chip
                                         size="small"
-                                        color={agent.lifecycle_status === "draft" ? "warning" : agent.config?.runtime === "langgraph" ? "primary" : "default"}
-                                        label={agent.lifecycle_status === "draft" ? "Draft" : runtime}
+                                        color={agent.lifecycle_status === "draft" ? "warning" : agent.config?.agent_mode === "agentic" ? "primary" : "default"}
+                                        label={agent.lifecycle_status === "draft" ? "Draft" : agentMode}
                                         sx={{ position: "absolute", top: 12, left: 12 }}
                                     />
                                     <IconButton
@@ -618,6 +618,7 @@ export function AgentManagementPage({ team, isSystemAdmin = false, onAgentsChang
                                     </IconButton>
                                     <Avatar
                                         variant="rounded"
+                                        src={agent.config?.appearance?.icon_data_url || undefined}
                                         sx={{ width: 72, height: 72, mt: 3, mb: 2, bgcolor: getAvatarColor(agent.agent_name), fontSize: 28, boxShadow: 1 }}
                                     >
                                         {getInitials(agent.agent_name)}
@@ -848,6 +849,12 @@ export function AgentDialog({
     availableAgents: Agent[];
     templateOnly?: boolean;
 }) {
+    const iconInitials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map(value => value[0]?.toUpperCase()).join("") || "A";
+    const iconColor = (name: string) => {
+        const colors = ["#1565c0", "#00796b", "#6a1b9a", "#c45100", "#455a64"];
+        const hash = Array.from(name).reduce((value, character) => value + character.charCodeAt(0), 0);
+        return colors[hash % colors.length];
+    };
     const { instance } = useMsal();
     const isViewMode = mode === "view";
     const isSaving = loading;
@@ -935,7 +942,7 @@ export function AgentDialog({
         max_tokens: 1024,
         llm_profile_id: "system",
         audio_profile_id: "disabled",
-        runtime: "legacy",
+        agent_mode: "knowledge",
         image_input_enabled: false,
         document_attachments_enabled: true,
         tool_settings: { ...DEFAULT_AGENT_TOOL_SETTINGS },
@@ -1134,7 +1141,7 @@ export function AgentDialog({
                 ...agentConfig,
                 llm_profile_id: agentConfig.llm_profile_id ?? "system",
                 audio_profile_id: agentConfig.audio_profile_id ?? "disabled",
-                runtime: agentConfig.runtime ?? "legacy",
+                agent_mode: agentConfig.agent_mode ?? "knowledge",
                 image_input_enabled: agentConfig.image_input_enabled ?? false,
                 document_attachments_enabled: agentConfig.document_attachments_enabled ?? true,
                 tool_settings: {
@@ -1158,7 +1165,7 @@ export function AgentDialog({
                 max_tokens: 1024,
                 llm_profile_id: "system",
                 audio_profile_id: "disabled",
-                runtime: "legacy",
+                agent_mode: "knowledge",
                 image_input_enabled: false,
                 document_attachments_enabled: true,
                 tool_settings: { ...DEFAULT_AGENT_TOOL_SETTINGS },
@@ -1188,6 +1195,24 @@ export function AgentDialog({
         lifecycle_status: agent?.lifecycle_status,
         revision_of: agent?.revision_of
     });
+    const selectAgentIcon = (file?: File) => {
+        if (!file) return;
+        if (file.size > 2 * 1024 * 1024) {
+            showNotification("Agent icon must be 2 MB or smaller", "warning");
+            return;
+        }
+        if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+            showNotification("Agent icon must be PNG, JPEG, or WebP", "warning");
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => setConfig(value => ({
+            ...value,
+            appearance: { ...value.appearance, icon_data_url: String(reader.result || "") }
+        }));
+        reader.onerror = () => showNotification("Unable to read the Agent icon", "error");
+        reader.readAsDataURL(file);
+    };
     const expandedPromptDefinition = PROMPT_FIELDS.find(field => field.key === expandedPromptField);
 
     const handleTabChange = async (_event: React.SyntheticEvent, value: "info" | "integrations" | "playground") => {
@@ -1242,7 +1267,7 @@ export function AgentDialog({
             <DialogTitle>
                 {mode === "new" && (templateOnly ? "Create System Catalog Agent" : "Create New Agent")}
                 {mode === "view" && "View Agent"}
-                {mode === "edit" && (isRevision ? "Edit Agent Revision" : isDraft ? "Finish Agent Setup" : "Edit Agent")}
+                {mode === "edit" && (templateOnly ? "Edit System Catalog Agent" : isRevision ? "Edit Agent Revision" : isDraft ? "Finish Agent Setup" : "Edit Agent")}
             </DialogTitle>
 
             {/* ── Tab bar ── */}
@@ -1264,7 +1289,15 @@ export function AgentDialog({
                 </Tabs>
             </Box>}
 
-            <DialogContent dividers>
+            <DialogContent
+                dividers
+                sx={activeTab === "playground" ? {
+                    display: "flex",
+                    flexDirection: "column",
+                    minHeight: 0,
+                    overflow: "hidden"
+                } : undefined}
+            >
                 {isDraft && (
                     <Alert severity="info" sx={{ mb: 2 }}>
                         {isRevision
@@ -1282,7 +1315,8 @@ export function AgentDialog({
                                 : "minmax(0, 1.15fr) minmax(420px, 0.85fr)"
                         },
                         gap: 2,
-                        alignItems: "start"
+                        alignItems: "start",
+                        ...(activeTab === "playground" ? { flex: 1, minHeight: 0 } : {})
                     }}
                 >
                     <Box sx={{ minWidth: 0, display: activeTab === "playground" ? "none" : "block" }}>
@@ -1293,6 +1327,28 @@ export function AgentDialog({
                     <Stack spacing={3}>
                         {/* Agent name */}
                         <TextField label="Agent Name" value={agentName} disabled={isFieldDisabled} onChange={e => setAgentName(e.target.value)} />
+                        <Paper variant="outlined" sx={{ p: 2 }}>
+                            <Stack direction={{ xs: "column", sm: "row" }} spacing={2} alignItems={{ sm: "center" }}>
+                                <Avatar
+                                    variant="rounded"
+                                    src={config.appearance?.icon_data_url || undefined}
+                                    sx={{ width: 72, height: 72, bgcolor: iconColor(agentName || "Agent"), fontSize: 28 }}
+                                >
+                                    {iconInitials(agentName || "Agent")}
+                                </Avatar>
+                                <Box sx={{ flex: 1 }}>
+                                    <Typography fontWeight={600}>Agent icon</Typography>
+                                    <Typography variant="body2" color="text.secondary">PNG, JPEG, or WebP up to 2 MB. It follows this Agent through Catalog versions and rollback.</Typography>
+                                    {!isFieldDisabled && <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+                                        <Button component="label" variant="outlined" size="small">
+                                            Choose image
+                                            <input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={event => selectAgentIcon(event.target.files?.[0])} />
+                                        </Button>
+                                        {config.appearance?.icon_data_url && <Button size="small" color="inherit" onClick={() => setConfig(value => ({ ...value, appearance: { ...value.appearance, icon_data_url: "" } }))}>Remove</Button>}
+                                    </Stack>}
+                                </Box>
+                            </Stack>
+                        </Paper>
 
                         {/* CONFIG */}
                         <Paper variant="outlined" sx={{ p: 2 }}>
@@ -1347,17 +1403,17 @@ export function AgentDialog({
                                 </TextField>
                                 <TextField
                                     select
-                                    label="Agent Runtime"
+                                    label="Agent Mode"
                                     disabled={isFieldDisabled}
-                                    value={config.runtime ?? "legacy"}
+                                    value={config.agent_mode ?? "knowledge"}
                                     onChange={e => {
-                                        const runtime = e.target.value as "legacy" | "langgraph";
-                                        setConfig({ ...config, runtime, image_input_enabled: runtime === "langgraph" ? false : config.image_input_enabled });
+                                        const agentMode = e.target.value as "knowledge" | "agentic";
+                                        setConfig({ ...config, agent_mode: agentMode, image_input_enabled: agentMode === "agentic" ? false : config.image_input_enabled });
                                     }}
-                                    helperText="LangGraph enables RAG, integrations and MCP as real tools; use Legacy for rollback"
+                                    helperText="Knowledge is focused on RAG and citations. Agentic adds integrations, MCP, sub-agents and multi-step execution."
                                 >
-                                    <MenuItem value="legacy">Legacy</MenuItem>
-                                    <MenuItem value="langgraph">LangGraph (Tools / MCP)</MenuItem>
+                                    <MenuItem value="knowledge">Knowledge Agent (RAG)</MenuItem>
+                                    <MenuItem value="agentic">Agentic Agent (Tools &amp; Workflows)</MenuItem>
                                 </TextField>
                                 <Accordion variant="outlined" disableGutters>
                                     <AccordionSummary expandIcon={<ExpandMoreIcon />}>
@@ -1376,7 +1432,7 @@ export function AgentDialog({
                                                     checked={config.image_input_enabled === true}
                                                     disabled={
                                                         isFieldDisabled ||
-                                                        config.runtime === "langgraph" ||
+                                                        config.agent_mode === "agentic" ||
                                                         !llmProfiles.find(profile => profile.id === (config.llm_profile_id ?? "system"))?.supportsVision
                                                     }
                                                     onChange={event => setConfig({ ...config, image_input_enabled: event.target.checked })}
@@ -1385,7 +1441,7 @@ export function AgentDialog({
                                             label="Enable image input"
                                         />
                                         <Typography variant="caption" color="text.secondary">
-                                            Requires a tested Vision-capable LLM profile and the Legacy runtime.
+                                            Requires a tested Vision-capable LLM profile and Knowledge mode.
                                         </Typography>
                                         <FormControlLabel
                                             control={
@@ -1409,7 +1465,7 @@ export function AgentDialog({
                                         <Box>
                                             <Typography fontWeight={600}>AI Guardrails</Typography>
                                             <Typography variant="caption" color="text.secondary">
-                                                Provider-independent checks applied to both Legacy and LangGraph requests.
+                                                Provider-independent checks applied to both Knowledge and Agentic requests.
                                             </Typography>
                                         </Box>
                                             <Chip
@@ -1646,7 +1702,7 @@ export function AgentDialog({
                                     </Stack>
                                     </AccordionDetails>
                                 </Accordion>
-                                {config.runtime === "langgraph" && (
+                                {config.agent_mode === "agentic" && (
                                     <Accordion variant="outlined" disableGutters>
                                         <AccordionSummary expandIcon={<ExpandMoreIcon />}>
                                             <Box>
@@ -1677,7 +1733,7 @@ export function AgentDialog({
                                                 helperText="Auto: model decides, Always: search before every answer, Disabled: tool schema is not sent"
                                             >
                                                 <MenuItem value="auto">Auto — model decides</MenuItem>
-                                                <MenuItem value="always">Always search — Legacy-like</MenuItem>
+                                                <MenuItem value="always">Always search before answering</MenuItem>
                                                 <MenuItem value="disabled">Disabled</MenuItem>
                                             </TextField>
                                             {[
@@ -1740,7 +1796,7 @@ export function AgentDialog({
                                                 {webSearchConnections.length > 0
                                                     ? `${webSearchConnections.length} Team Web Search connection(s) available. Select one below.`
                                                     : webSearchConfigured
-                                                        ? `Legacy environment fallback: ${webSearchProvider === "searxng" ? "SearXNG" : "Brave Search"}.`
+                                                        ? `Environment fallback: ${webSearchProvider === "searxng" ? "SearXNG" : "Brave Search"}.`
                                                         : "No Web Search Integration is assigned to this Team. Configure it under Integrations first."}
                                             </Alert>
                                             {config.tool_settings?.web_search && (
@@ -1859,7 +1915,7 @@ export function AgentDialog({
                                                         helperText="Delegation is limited to selected agents in the same team"
                                                     >
                                                         {availableAgents
-                                                            .filter(item => item._id !== agent?._id && item._id !== agent?.revision_of && item.lifecycle_status !== "draft" && item.config.runtime === "langgraph")
+                                                            .filter(item => item._id !== agent?._id && item._id !== agent?.revision_of && item.lifecycle_status !== "draft" && item.config.agent_mode === "agentic")
                                                             .map(item => (
                                                                 <MenuItem key={item._id} value={item._id}>
                                                                     {item.agent_name}
@@ -2165,7 +2221,13 @@ export function AgentDialog({
                     </DialogActions>
                 </Dialog>
 
-                {activeTab === "integrations" && !isCreate && (
+                {activeTab === "integrations" && !isCreate && config.agent_mode !== "agentic" && (
+                    <Alert severity="info" sx={{ mb: 3 }}>
+                        Integrations are available only for Agentic Agents. Change Agent Mode in Agent Info to configure tools and workflows.
+                    </Alert>
+                )}
+
+                {activeTab === "integrations" && !isCreate && config.agent_mode === "agentic" && (
                     <Paper variant="outlined" sx={{ mb: 3 }}>
                         <Tabs
                             value={integrationSection}
@@ -2186,11 +2248,8 @@ export function AgentDialog({
                 )}
 
                 {/* MCP remains a distinct runtime adapter but is managed in the same Integration context. */}
-                {activeTab === "integrations" && integrationSection === "mcp" && !isCreate && (
+                {activeTab === "integrations" && integrationSection === "mcp" && !isCreate && config.agent_mode === "agentic" && (
                     <Stack spacing={3}>
-                        {config.runtime !== "langgraph" && (
-                            <Alert severity="warning">MCP tools require the LangGraph runtime. Change Agent Runtime in Agent Info before use.</Alert>
-                        )}
                         {!config.tool_settings?.mcp && (
                             <Alert severity="info">
                                 MCP Tools is currently disabled for this agent. Assignments below are saved but no MCP tool will be exposed until it is enabled
@@ -2378,7 +2437,7 @@ export function AgentDialog({
                     Designed to be extensible: add new
                     integration sections here as needed.
                 ══════════════════════════════════ */}
-                {activeTab === "integrations" && integrationSection !== "mcp" && !isCreate && (
+                {activeTab === "integrations" && integrationSection !== "mcp" && !isCreate && config.agent_mode === "agentic" && (
                     <Stack spacing={3}>
                         <Alert severity="info">
                             Integration bindings are saved immediately. Credentials and connection definitions remain centrally managed and are not copied into
@@ -3040,13 +3099,23 @@ export function AgentDialog({
                             },
                             gridColumn: activeTab === "playground" ? "1 / -1" : "auto",
                             position: { lg: "sticky" },
-                            top: 0
+                            top: 0,
+                            ...(activeTab === "playground" ? { height: "100%", minHeight: 0 } : {})
                         }}
                     >
                         <AgentPlaygroundPanel
-                            agent={agent}
+                            // Use the in-form draft so Playground capability summaries and
+                            // attachment controls react immediately, before the next save.
+                            agent={agent ? currentAgent() : null}
                             teamId={teamId}
                             disabled={isSaving || creatingDraft || isViewMode}
+                            disabledReason={isViewMode
+                                ? "Select Edit to create or resume a private revision before testing."
+                                : creatingDraft
+                                  ? "Saving the private draft before testing."
+                                  : isSaving
+                                    ? "Saving Agent changes before testing."
+                                    : undefined}
                             onPrepareRun={async () => {
                                 if (!onSaveDraftForPlayground) throw new Error("Draft save is unavailable");
                                 return await onSaveDraftForPlayground(currentAgent());

@@ -225,7 +225,7 @@ async def test_agent_attachment_policy_overrides_spoofed_client_values(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_agent_config_requires_vision_model_and_legacy_runtime():
+async def test_agent_config_enforces_knowledge_mode_boundaries():
     quart_app = Quart(__name__)
     settings = LLMProviderSettings(
         provider=ModelProvider.OPENAI_COMPATIBLE,
@@ -240,17 +240,37 @@ async def test_agent_config_requires_vision_model_and_legacy_runtime():
     quart_app.config[app.CONFIG_LLM_PROFILES] = {
         "system": LLMProfile("system", "System", settings, supports_tools=True, supports_vision=False)
     }
-    base_config = {"llm_profile_id": "system", "runtime": "legacy", "tool_settings": {}}
+    base_config = {"llm_profile_id": "system", "agent_mode": "knowledge", "tool_settings": {}}
 
     async with quart_app.app_context():
         normalized = app._validate_agent_model_config(base_config)
         assert normalized["audio_profile_id"] == "disabled"
         assert normalized["image_input_enabled"] is False
         assert normalized["document_attachments_enabled"] is True
+        assert normalized["agent_mode"] == "knowledge"
+        assert normalized["tool_settings"]["knowledge_search"] == "always"
+        assert normalized["tool_settings"]["external_database"] is False
+        assert normalized["tool_settings"]["rest_integrations"] is False
+        assert normalized["tool_settings"]["mcp"] is False
+        assert normalized["tool_settings"]["subagent_ids"] == []
         with pytest.raises(ValueError, match="Supports image"):
             app._validate_agent_model_config({**base_config, "image_input_enabled": True})
         with pytest.raises(ValueError, match="document_attachments_enabled must be a boolean"):
             app._validate_agent_model_config({**base_config, "document_attachments_enabled": "false"})
+        with pytest.raises(ValueError, match="runtime fields are no longer supported"):
+            app._validate_agent_model_config({**base_config, "runtime": "legacy"})
+
+
+def test_effective_agent_mode_honors_the_global_policy(monkeypatch):
+    monkeypatch.setenv("AGENT_MODE_POLICY", "per_agent")
+    assert app._effective_agent_mode({"agent_mode": "knowledge"}) == "knowledge"
+    assert app._effective_agent_mode({"agent_mode": "agentic"}) == "agentic"
+
+    monkeypatch.setenv("AGENT_MODE_POLICY", "knowledge")
+    assert app._effective_agent_mode({"agent_mode": "agentic"}) == "knowledge"
+
+    monkeypatch.setenv("AGENT_MODE_POLICY", "agentic")
+    assert app._effective_agent_mode({"agent_mode": "knowledge"}) == "agentic"
 
 
 @pytest.mark.asyncio

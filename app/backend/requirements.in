@@ -30,6 +30,7 @@ pypdf
 PyMuPDF
 python-docx
 openpyxl
+reportlab
 python-pptx
 psutil
 pymongo

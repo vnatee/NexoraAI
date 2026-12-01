@@ -13,6 +13,8 @@ These are advanced topics that are not necessary for a basic deployment.
 - [Agent Invocation API reference](agent-invocation-api.md)
 - [Azure VM + Docker Compose Deployment Guide](azure-vm-docker-compose-deployment-guide.md)
 - [Azure VM + Docker Compose Deployment Guide — Microsoft Word](NexoraAI-Azure-VM-Docker-Compose-Deployment-Guide.docx)
+- [Azure VM Feature Update — Quick Runbook](insightsphere-azure-vm-feature-update-runbook.md)
+- [Azure VM Feature Update — Quick Runbook (Microsoft Word)](InsightSphere-Azure-VM-Feature-Update-Runbook.docx)
 
 - Deploying:
   - [Troubleshooting deployment](docs/deploy_troubleshooting.md)

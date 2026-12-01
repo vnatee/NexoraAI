@@ -4,10 +4,12 @@ from openai import APIError
 from quart import jsonify
 
 from core.chat_attachments import ChatAttachmentError
+from core.audio_service import AudioServiceError
 from core.attachment_retrieval import AttachmentRetrievalError
 from core.effective_access import AccessControlError
 from core.guardrails import GuardrailViolation
 from core.sessionhelper import ConversationIdError
+from prepdocslib.embeddings import EmbeddingServiceUnavailableError
 
 ERROR_MESSAGE = """The app encountered an error processing your request.
 If you are an administrator of the app, view the full error in the logs. See aka.ms/appservice-logs for more information.
@@ -19,7 +21,7 @@ ERROR_MESSAGE_LENGTH = """Your message exceeded the context length limit for thi
 
 
 def error_dict(error: Exception) -> dict:
-    if isinstance(error, (AccessControlError, AttachmentRetrievalError, ChatAttachmentError, ConversationIdError, GuardrailViolation)):
+    if isinstance(error, (AccessControlError, AttachmentRetrievalError, AudioServiceError, ChatAttachmentError, ConversationIdError, EmbeddingServiceUnavailableError, GuardrailViolation)):
         return {"error": str(error)}
     if isinstance(error, APIError) and error.code == "content_filter":
         return {"error": ERROR_MESSAGE_FILTER}
@@ -32,8 +34,10 @@ def error_response(error: Exception, route: str, status_code: int = 500):
     logging.exception("Exception in %s: %s", route, error)
     if isinstance(error, AccessControlError):
         status_code = error.status_code
-    elif isinstance(error, (AttachmentRetrievalError, ChatAttachmentError, ConversationIdError, GuardrailViolation)):
+    elif isinstance(error, (AttachmentRetrievalError, AudioServiceError, ChatAttachmentError, ConversationIdError, GuardrailViolation)):
         status_code = 400
+    elif isinstance(error, EmbeddingServiceUnavailableError):
+        status_code = 503
     if isinstance(error, APIError) and error.code == "content_filter":
         status_code = 400
     return jsonify(error_dict(error)), status_code

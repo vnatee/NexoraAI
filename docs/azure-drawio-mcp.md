@@ -127,7 +127,7 @@ labelled box is used only when the Draw.io library has no matching Azure icon.
 
 ## Agent workflow
 
-Assign the ready Azure and Draw.io connections to the same Team and LangGraph
+Assign the ready Azure and Draw.io connections to the same Team and Agentic
 Agent. A suitable request is:
 
 ```text

@@ -25,6 +25,11 @@ def test_transcription_usage_cost_is_snapshotted_without_content(monkeypatch):
         },
         user={"_id": "user-1", "email": "user@example.test"},
         audio_seconds=90,
+        measured_seconds=88,
+        provider_reported_seconds=90,
+        billed_seconds=90,
+        duration_source="ffprobe",
+        billing_duration_source="provider",
         input_bytes=1234,
         latency_ms=500,
     )
@@ -32,8 +37,51 @@ def test_transcription_usage_cost_is_snapshotted_without_content(monkeypatch):
     assert item["user"] == {"_id": "user-1", "name": "user@example.test"}
     assert item["route_type"] == "enterprise_gateway"
     assert item["gateway_adapter"] == "mulesoft"
+    assert item["measured_seconds"] == 88
+    assert item["billed_seconds"] == 90
     assert "text" not in item
     assert "content" not in item
+
+
+def test_failed_audio_usage_is_counted_without_estimated_cost(monkeypatch):
+    fake = FakeCollection()
+    monkeypatch.setattr(audio_usage, "collection", fake)
+
+    item = audio_usage.record_audio_usage(
+        operation="transcription",
+        profile={
+            "_id": "audio-1",
+            "transcription_price_per_minute_usd": 0.006,
+        },
+        user={"_id": "user-1"},
+        measured_seconds=30,
+        status="failed",
+        error_code="provider_timeout",
+    )
+
+    assert item["status"] == "failed"
+    assert item["error_code"] == "provider_timeout"
+    assert item["pricing"]["estimated_cost_usd"] is None
+
+
+def test_provider_duration_does_not_masquerade_as_server_measurement(monkeypatch):
+    fake = FakeCollection()
+    monkeypatch.setattr(audio_usage, "collection", fake)
+
+    item = audio_usage.record_audio_usage(
+        operation="transcription",
+        profile={"_id": "audio-1"},
+        user={"_id": "user-1"},
+        audio_seconds=20,
+        measured_seconds=0,
+        provider_reported_seconds=20,
+        billed_seconds=20,
+        duration_source="provider",
+        billing_duration_source="provider",
+    )
+
+    assert item["measured_seconds"] == 0
+    assert item["provider_reported_seconds"] == 20
 
 
 def test_speech_usage_cost_uses_character_basis(monkeypatch):

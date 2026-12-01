@@ -43,6 +43,16 @@ async def test_conversation_cleanup_deletes_dependencies_before_history_and_audi
     )
     monkeypatch.setattr(
         cosmosdb,
+        "delete_conversation_audio_attachments",
+        lambda **_kwargs: events.append("audio") or 2,
+    )
+    monkeypatch.setattr(
+        cosmosdb,
+        "delete_conversation_evidence_matrix_jobs",
+        lambda **_kwargs: events.append("evidence-jobs") or 1,
+    )
+    monkeypatch.setattr(
+        cosmosdb,
         "delete_session",
         lambda *_args: events.append("history") or True,
     )
@@ -70,8 +80,10 @@ async def test_conversation_cleanup_deletes_dependencies_before_history_and_audi
         "object:attachment-1",
         "chunks",
         "metadata",
+        "audio",
+        "evidence-jobs",
         "history",
-        "audit:user:1:1",
+        "audit:user:1:4",
     ]
 
 

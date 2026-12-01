@@ -26,6 +26,12 @@ from mongo_table_connecters.chat_attachment_metadata import (
     delete_conversation_attachment_metadata,
     list_conversation_attachment_metadata,
 )
+from mongo_table_connecters.chat_audio_attachments import (
+    delete_conversation_audio_attachments,
+)
+from mongo_table_connecters.evidence_matrix_jobs import (
+    delete_conversation_evidence_matrix_jobs,
+)
 from mongo_table_connecters.chat_history import (
     delete_session,
     ensure_indexes,
@@ -78,7 +84,17 @@ async def _delete_conversation_dependencies(owner_id: str, conversation_id: str)
         owner_id=owner_id,
         conversation_id=conversation_id,
     )
-    return len(items)
+    audio_count = await asyncio.to_thread(
+        delete_conversation_audio_attachments,
+        owner_id=owner_id,
+        conversation_id=conversation_id,
+    )
+    evidence_job_count = await asyncio.to_thread(
+        delete_conversation_evidence_matrix_jobs,
+        owner_id=owner_id,
+        conversation_id=conversation_id,
+    )
+    return len(items) + audio_count + evidence_job_count
 
 
 async def _delete_database_history_session(
@@ -353,6 +369,7 @@ async def delete_chat_history_session(auth_claims: dict[str, Any], session_id: s
         return jsonify({"error": "User OID not found"}), 401
 
     try:
+        await _delete_conversation_dependencies(str(entra_oid), str(session_id))
         res = container.query_items(
             query="SELECT c.id FROM c WHERE c.entra_oid = @entra_oid AND c.session_id = @session_id",
             parameters=[

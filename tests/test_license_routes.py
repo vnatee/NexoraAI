@@ -14,6 +14,13 @@ def _status():
     }
 
 
+def test_runtime_feature_path_mapping_is_independent():
+    assert backend_app._licensed_feature_for_request_path("/admin/llm-providers") == "runtime.builtin"
+    assert backend_app._licensed_feature_for_request_path("/admin/ai-gateway/test") == "runtime.enterprise_gateway"
+    assert backend_app._licensed_feature_for_request_path("/admin/private-llm/models") == "runtime.private_ai"
+    assert backend_app._licensed_feature_for_request_path("/admin/license") is None
+
+
 @pytest.mark.asyncio
 async def test_license_routes_require_system_admin_and_never_echo_key(client, monkeypatch):
     authorization_calls = []

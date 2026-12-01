@@ -9,8 +9,14 @@ import { SpeechInput } from "./SpeechInput";
 import { ManagedAudioInput } from "./ManagedAudioInput";
 import { LoginContext } from "../../loginContext";
 import { requireLogin } from "../../authConfig";
-import { deleteChatDocumentApi, listChatDocumentsApi, uploadChatDocumentApi } from "../../api/api";
-import { ChatAttachmentInput, ChatDocumentAttachment, EvidenceMatrixOptions } from "../../api/models";
+import {
+    deleteAudioAttachmentApi,
+    deleteChatDocumentApi,
+    listAudioAttachmentsApi,
+    listChatDocumentsApi,
+    uploadChatDocumentApi
+} from "../../api/api";
+import { ChatAttachmentInput, ChatDocumentAttachment, EvidenceMatrixOptions, PreparedAudioInput } from "../../api/models";
 
 const ACCEPTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const MAX_IMAGE_COUNT = 4;
@@ -36,8 +42,10 @@ type DocumentDraft = {
 };
 
 type AudioDraft = {
+    id: string;
     file: File;
-    status: "transcribing" | "ready" | "failed";
+    source: "attachment" | "microphone";
+    status: "draft" | "transcribing" | "failed";
     error?: string;
 };
 
@@ -46,9 +54,11 @@ interface Props {
         question: string,
         attachments?: ChatAttachmentInput[],
         documents?: ChatDocumentAttachment[],
-        evidenceOptions?: EvidenceMatrixOptions
+        evidenceOptions?: EvidenceMatrixOptions,
+        audio?: PreparedAudioInput[]
     ) => void | Promise<void>;
     disabled: boolean;
+    disabledReason?: string;
     initQuestion?: string;
     placeholder?: string;
     clearOnSend?: boolean;
@@ -58,6 +68,7 @@ interface Props {
     showAttachmentButton?: boolean;
     attachmentDisabledReason?: string;
     conversationId: string;
+    audioScope?: "chat" | "playground";
     agentId?: string;
     documentsAvailable?: boolean;
     getAccessToken?: () => Promise<string | undefined>;
@@ -66,6 +77,7 @@ interface Props {
 export const QuestionInput = ({
     onSend,
     disabled,
+    disabledReason,
     placeholder,
     clearOnSend,
     initQuestion,
@@ -75,6 +87,7 @@ export const QuestionInput = ({
     showAttachmentButton = false,
     attachmentDisabledReason,
     conversationId,
+    audioScope = "chat",
     agentId,
     documentsAvailable = false,
     getAccessToken
@@ -88,15 +101,18 @@ export const QuestionInput = ({
     const [attachmentError, setAttachmentError] = useState("");
     const [isPreparingDocuments, setIsPreparingDocuments] = useState(false);
     const [isPreparingAudio, setIsPreparingAudio] = useState(false);
-    const [audioDraft, setAudioDraft] = useState<AudioDraft | null>(null);
+    const [audioDrafts, setAudioDrafts] = useState<AudioDraft[]>([]);
+    const [conversationAudio, setConversationAudio] = useState<PreparedAudioInput[]>([]);
+    const [selectedAudioIds, setSelectedAudioIds] = useState<Set<string>>(new Set());
     const [evidenceMatrix, setEvidenceMatrix] = useState(false);
     const [attachmentEvidenceScope, setAttachmentEvidenceScope] = useState<EvidenceMatrixOptions["attachmentEvidenceScope"]>("knowledge_only");
     const [audioAvailable, setAudioAvailable] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
-    const audioFileHandlerRef = useRef<((file: File) => Promise<void>) | null>(null);
+    const audioFileHandlerRef = useRef<((file: File, persist: boolean) => Promise<{ text?: string; attachment?: PreparedAudioInput }>) | null>(null);
     const conversationIdRef = useRef(conversationId);
+    const getAccessTokenRef = useRef(getAccessToken);
 
-    const registerAudioFileHandler = useCallback((handler: ((file: File) => Promise<void>) | null) => {
+    const registerAudioFileHandler = useCallback((handler: ((file: File, persist: boolean) => Promise<{ text?: string; attachment?: PreparedAudioInput }>) | null) => {
         audioFileHandlerRef.current = handler;
     }, []);
 
@@ -105,16 +121,44 @@ export const QuestionInput = ({
     }, [initQuestion]);
 
     useEffect(() => {
+        getAccessTokenRef.current = getAccessToken;
+    }, [getAccessToken]);
+
+    useEffect(() => {
         conversationIdRef.current = conversationId;
         setDocuments([]);
-        setAudioDraft(null);
+        setAudioDrafts([]);
+        setConversationAudio([]);
+        setSelectedAudioIds(new Set());
         setIsPreparingAudio(false);
         setEvidenceMatrix(false);
         setAttachmentError("");
     }, [conversationId]);
 
+    useEffect(() => {
+        let active = true;
+        if (!audioAvailable) return () => { active = false; };
+        void (async () => {
+            try {
+                const token = await getAccessTokenRef.current?.();
+                if (!token) return;
+                const items = await listAudioAttachmentsApi(conversationId, token);
+                if (!active) return;
+                setConversationAudio(items);
+                setSelectedAudioIds(new Set(items.map(item => item.id)));
+            } catch (error) {
+                if (active) setAttachmentError(error instanceof Error ? error.message : "Unable to load conversation audio.");
+            }
+        })();
+        return () => { active = false; };
+    }, [audioAvailable, conversationId]);
+
     const updateDocument = (uploadId: string, update: Partial<DocumentDraft>) => {
         setDocuments(items => items.map(item => (item.uploadId === uploadId ? { ...item, ...update } : item)));
+    };
+
+    const updateAudioDraft = (id: string, update: Partial<AudioDraft>) => {
+        setAudioDrafts(items => items.map(item => (item.id === id ? { ...item, ...update } : item)));
     };
 
     const prepareDocuments = async (): Promise<ChatDocumentAttachment[]> => {
@@ -188,26 +232,68 @@ export const QuestionInput = ({
             disabled ||
             isPreparingDocuments ||
             isPreparingAudio ||
-            audioDraft?.status === "failed" ||
-            (!question.trim() && attachments.length === 0 && documents.length === 0)
+            (!question.trim() && attachments.length === 0 && documents.length === 0 && audioDrafts.length === 0 && selectedAudioIds.size === 0)
         ) {
             return;
         }
         setAttachmentError("");
-        setIsPreparingDocuments(true);
+        setIsPreparingDocuments(documents.length > 0);
         try {
             const readyDocuments = await prepareDocuments();
-            const fallback = readyDocuments.length ? "Please analyze the attached document(s)." : "Please analyze the attached image(s).";
-            const sendResult = onSend(question.trim() || fallback, attachments, readyDocuments, {
+            const preparedAudio = conversationAudio.filter(item => selectedAudioIds.has(item.id));
+            const typedQuestion = question.trim();
+            const voicePromptParts: string[] = [];
+            if (audioDrafts.length) {
+                const handler = audioFileHandlerRef.current;
+                if (!handler) throw new Error("Audio transcription is not ready. Save the Agent and try again.");
+                setIsPreparingAudio(true);
+                try {
+                    for (const draft of audioDrafts) {
+                        updateAudioDraft(draft.id, { status: "transcribing", error: undefined });
+                        try {
+                            const useAsPrompt = draft.source === "microphone" && !typedQuestion;
+                            const result = await handler(draft.file, !useAsPrompt);
+                            const transcript = result.text?.trim();
+                            if (useAsPrompt) {
+                                if (!transcript) {
+                                    throw new Error("No speech was detected in the recording.");
+                                }
+                                voicePromptParts.push(transcript);
+                            } else {
+                                if (!result.attachment?.id) {
+                                    throw new Error("Audio transcript was not saved to this conversation.");
+                                }
+                                preparedAudio.push(result.attachment);
+                                setConversationAudio(items => [...items, result.attachment!]);
+                                setSelectedAudioIds(ids => new Set([...ids, result.attachment!.id]));
+                            }
+                            setAudioDrafts(items => items.filter(item => item.id !== draft.id));
+                        } catch (error) {
+                            const message = error instanceof Error ? error.message : "Audio transcription failed";
+                            updateAudioDraft(draft.id, { status: "failed", error: message });
+                            throw error;
+                        }
+                    }
+                } finally {
+                    setIsPreparingAudio(false);
+                }
+            }
+            const fallback = preparedAudio.length
+                ? "Please analyze and summarize the attached audio."
+                : readyDocuments.length
+                  ? "Please analyze the attached document(s)."
+                  : "Please analyze the attached image(s).";
+            const effectiveQuestion = typedQuestion || voicePromptParts.join("\n").trim() || fallback;
+            const sendResult = onSend(effectiveQuestion, attachments, readyDocuments, {
                 evidenceMatrix,
                 attachmentEvidenceScope
-            });
+            }, preparedAudio);
+            await sendResult;
             setAttachments([]);
             setDocuments([]);
-            setAudioDraft(null);
+            setAudioDrafts([]);
             setEvidenceMatrix(false);
             if (clearOnSend) setQuestion("");
-            await sendResult;
         } catch (error) {
             if (conversationIdRef.current === conversationId) {
                 setAttachmentError(error instanceof Error ? error.message : "Unable to prepare document attachments.");
@@ -248,19 +334,17 @@ export const QuestionInput = ({
             setAttachmentError("Supported files: PNG, JPEG, WebP, GIF, PDF, DOCX, PPTX, XLSX, TXT, CSV, Markdown, MP3, M4A, MP4, OGG, WAV, and WebM.");
             return;
         }
-        if (audioFiles.length > 1) {
-            setAttachmentError("Select one audio file at a time for transcription.");
+        if (conversationAudio.length + audioDrafts.length + audioFiles.length > 10) {
+            setAttachmentError("A conversation can contain up to 10 audio files.");
             return;
         }
         if (audioFiles.length && !audioAvailable) {
             const message = "Audio is disabled for this Agent. Select an Audio Profile, save the draft, and try again.";
-            setAudioDraft({ file: audioFiles[0], status: "failed", error: message });
             setAttachmentError(message);
             return;
         }
         if (audioFiles.some(file => file.size > MAX_AUDIO_BYTES)) {
             const message = "Audio files must be 25 MB or smaller.";
-            setAudioDraft({ file: audioFiles[0], status: "failed", error: message });
             setAttachmentError(message);
             return;
         }
@@ -294,25 +378,11 @@ export const QuestionInput = ({
             return;
         }
         try {
-            if (audioFiles[0]) {
-                const handler = audioFileHandlerRef.current;
-                setAudioDraft({ file: audioFiles[0], status: "transcribing" });
-                if (!handler) {
-                    const failure = new Error("Audio transcription is not ready. Save the Agent and try again.");
-                    setAudioDraft({ file: audioFiles[0], status: "failed", error: failure.message });
-                    throw failure;
-                }
-                setIsPreparingAudio(true);
-                try {
-                    await handler(audioFiles[0]);
-                    setAudioDraft({ file: audioFiles[0], status: "ready" });
-                } catch (error) {
-                    const message = error instanceof Error ? error.message : "Audio transcription failed";
-                    setAudioDraft({ file: audioFiles[0], status: "failed", error: message });
-                    throw error;
-                } finally {
-                    setIsPreparingAudio(false);
-                }
+            if (audioFiles.length) {
+                setAudioDrafts(current => [
+                    ...current,
+                    ...audioFiles.map(file => ({ id: crypto.randomUUID(), file, source: "attachment" as const, status: "draft" as const }))
+                ]);
             }
             const newAttachments = await Promise.all(images.map(fileToAttachment));
             setAttachments(current => [...current, ...newAttachments]);
@@ -379,9 +449,21 @@ export const QuestionInput = ({
         disabled ||
         isPreparingDocuments ||
         isPreparingAudio ||
-        audioDraft?.status === "failed" ||
-        (!question.trim() && attachments.length === 0 && documents.length === 0) ||
+        (!question.trim() && attachments.length === 0 && documents.length === 0 && audioDrafts.length === 0 && selectedAudioIds.size === 0) ||
         disableRequiredAccessControl;
+    const sendQuestionTooltip = disableRequiredAccessControl
+        ? "Sign in to submit a question."
+        : disabled
+          ? disabledReason || "Question submission is temporarily unavailable."
+          : isPreparingAudio
+            ? "Transcribing audio"
+            : isPreparingDocuments
+              ? "Preparing documents"
+              : audioDrafts.some(item => item.status === "failed")
+                ? "One or more audio files failed. Select Send to retry, or remove the failed file."
+              : !question.trim() && attachments.length === 0 && documents.length === 0 && audioDrafts.length === 0 && selectedAudioIds.size === 0
+                ? "Enter a question or attach a file."
+                  : t("tooltips.submitQuestion");
     const attachmentControlDisabled =
         disabled || isPreparingDocuments || isPreparingAudio || disableRequiredAccessControl || (!documentsAvailable && !imagesAvailable && !audioAvailable);
     const attachmentTooltip = attachmentControlDisabled
@@ -488,31 +570,78 @@ export const QuestionInput = ({
                     </div>
                 </>
             )}
-            {audioDraft && (
-                <div className={styles.documentList} aria-label="Audio transcription">
-                    <div className={styles.documentPreview}>
-                        <Document24Regular />
-                        <div className={styles.documentDetails}>
-                            <span title={audioDraft.file.name}>{audioDraft.file.name}</span>
-                            <small>
-                                {audioDraft.status === "transcribing" && "Transcribing audio…"}
-                                {audioDraft.status === "ready" && "Transcript added to message"}
-                                {audioDraft.status === "failed" && (audioDraft.error || "Audio transcription failed")}
-                            </small>
+            {(conversationAudio.length > 0 || audioDrafts.length > 0) && (
+                <div className={styles.documentList} aria-label="Conversation audio attachments">
+                    {conversationAudio.map(audio => {
+                        const selected = selectedAudioIds.has(audio.id);
+                        return (
+                            <div className={styles.documentPreview} key={audio.id}>
+                                <Button
+                                    size="small"
+                                    appearance={selected ? "primary" : "outline"}
+                                    aria-label={`${selected ? "Exclude" : "Include"} ${audio.filename}`}
+                                    onClick={() => setSelectedAudioIds(ids => {
+                                        const next = new Set(ids);
+                                        if (next.has(audio.id)) next.delete(audio.id);
+                                        else next.add(audio.id);
+                                        return next;
+                                    })}
+                                >
+                                    {selected ? "Using" : "Use"}
+                                </Button>
+                                <div className={styles.documentDetails}>
+                                    <span title={audio.filename}>{audio.filename}</span>
+                                    <small>{audio.transcript_characters.toLocaleString()} transcript characters · Conversation audio</small>
+                                </div>
+                                <Button
+                                    appearance="subtle"
+                                    size="small"
+                                    aria-label={`Remove ${audio.filename}`}
+                                    icon={<Dismiss16Regular />}
+                                    onClick={() => void (async () => {
+                                        try {
+                                            const token = await getAccessToken?.();
+                                            if (!token) throw new Error("Authentication is required");
+                                            await deleteAudioAttachmentApi(audio.id, conversationId, token);
+                                            setConversationAudio(items => items.filter(item => item.id !== audio.id));
+                                            setSelectedAudioIds(ids => {
+                                                const next = new Set(ids);
+                                                next.delete(audio.id);
+                                                return next;
+                                            });
+                                        } catch (error) {
+                                            setAttachmentError(error instanceof Error ? error.message : "Unable to remove conversation audio.");
+                                        }
+                                    })()}
+                                />
+                            </div>
+                        );
+                    })}
+                    {audioDrafts.map(draft => (
+                        <div className={styles.documentPreview} key={draft.id}>
+                            <Document24Regular />
+                            <div className={styles.documentDetails}>
+                                <span title={draft.file.name}>{draft.file.name}</span>
+                                <small>
+                                    {draft.status === "draft" && `${draft.source === "microphone" ? "Recorded audio" : "Audio file"} · Ready to send`}
+                                    {draft.status === "transcribing" && "Transcribing audio…"}
+                                    {draft.status === "failed" && (draft.error || "Audio transcription failed")}
+                                </small>
+                            </div>
+                            {draft.status === "transcribing" && <Spinner size="tiny" />}
+                            <Button
+                                appearance="subtle"
+                                size="small"
+                                aria-label={`Remove ${draft.file.name}`}
+                                disabled={draft.status === "transcribing"}
+                                icon={<Dismiss16Regular />}
+                                onClick={() => {
+                                    setAudioDrafts(items => items.filter(item => item.id !== draft.id));
+                                    setAttachmentError("");
+                                }}
+                            />
                         </div>
-                        {audioDraft.status === "transcribing" && <Spinner size="tiny" />}
-                        <Button
-                            appearance="subtle"
-                            size="small"
-                            aria-label={`Remove ${audioDraft.file.name}`}
-                            disabled={audioDraft.status === "transcribing"}
-                            icon={<Dismiss16Regular />}
-                            onClick={() => {
-                                setAudioDraft(null);
-                                setAttachmentError("");
-                            }}
-                        />
-                    </div>
+                    ))}
                 </div>
             )}
             {attachmentError && <div className={styles.attachmentError} role="alert">{attachmentError}</div>}
@@ -555,10 +684,10 @@ export const QuestionInput = ({
                     onCompositionEnd={handleCompositionEnd}
                 />
                 <div className={styles.questionInputButtonsContainer}>
-                    <Tooltip content={isPreparingAudio ? "Transcribing audio" : isPreparingDocuments ? "Preparing documents" : t("tooltips.submitQuestion")} relationship="label">
+                    <Tooltip content={sendQuestionTooltip} relationship="label">
                         <Button
                             size="large"
-                            icon={isPreparingDocuments ? <Spinner size="tiny" /> : <Send28Filled primaryFill="rgba(225, 83, 13, 1)" />}
+                            icon={isPreparingDocuments || isPreparingAudio ? <Spinner size="tiny" /> : <Send28Filled primaryFill="rgba(225, 83, 13, 1)" />}
                             disabled={sendQuestionDisabled}
                             onClick={() => void sendQuestion()}
                         />
@@ -566,12 +695,20 @@ export const QuestionInput = ({
                 </div>
                 {showSpeechInput && <SpeechInput updateQuestion={setQuestion} />}
                 <ManagedAudioInput
-                    updateQuestion={setQuestion}
                     getAccessToken={getAccessToken}
                     agentId={agentId}
+                    conversationId={conversationId}
+                    scope={audioScope}
                     disabled={disableRequiredAccessControl}
                     onAvailabilityChange={setAudioAvailable}
                     registerAudioFileHandler={registerAudioFileHandler}
+                    onRecordingReady={file => {
+                        setAttachmentError("");
+                        setAudioDrafts(items => [
+                            ...items,
+                            { id: crypto.randomUUID(), file, source: "microphone", status: "draft" }
+                        ]);
+                    }}
                 />
             </Stack>
         </div>

@@ -231,7 +231,7 @@ Agents. Save a new Agent before assigning integrations.
 | --- | --- | --- |
 | Agent Name | User-facing name | `Azure Engineer` |
 | LLM Profile | Managed provider/model or System default | `Azure Production · GPT-4.1` |
-| Agent Runtime | `Legacy` or `LangGraph (Tools / MCP)` | Use LangGraph for tool execution |
+| Agent Mode | `Knowledge Agent (RAG)` or `Agentic Agent (Tools & Workflows)` | Use Agentic when the Agent needs integrations or multi-step tools |
 | Enable image input | Allows images when the model supports vision | Enabled for architecture review |
 | Enable document attachments | Allows temporary document retrieval | Enabled for policy analysis |
 | Temperature | Response variability | `0.1` for factual inventory work |
@@ -258,7 +258,7 @@ details in Agent prompts. Use the encrypted provider/integration configuration.
 **Knowledge Search (RAG)** modes:
 
 - **Auto — model decides**;
-- **Always search — Legacy-like**; or
+- **Always search before answering**; or
 - **Disabled** — the Knowledge tool schema is not sent.
 
 When sub-agents are enabled, select only approved Agents in the same Team and
@@ -276,8 +276,8 @@ Agent policy cannot weaken an enforced parent System or Team policy.
 
 ### 6.4.1 Governed Live Web Search
 
-For current public information that may not yet exist in Knowledge, a
-LangGraph Agent can use the optional read-only **Governed Web Search** tool.
+For current public information that may not yet exist in Knowledge, an
+Agentic Agent can use the optional read-only **Governed Web Search** tool.
 First open **Integrations → Web Search**, add Brave Search or SearXNG, save it,
 run **Test**, and assign a System-scoped connection to the target Team. Then in
 **Built-in Tools → External Web Search**, enable the tool, select the Team
@@ -316,17 +316,17 @@ for a new Agent creates its private draft. Each test saves the latest draft
 before invoking the real selected model, authorized Knowledge, inherited
 guardrails, quota enforcement, usage metering, and metadata-only audit. Select
 Company, Personal, or permitted Data Groups under **Test data access**. The run
-diagnostics show runtime, model, route, latency, token counts, safe tool status,
+diagnostics show Agent mode, model, route, latency, token counts, safe tool status,
 citations, and run ID without exposing internal reasoning or raw tool output.
 Use the **Chat** and **Trace** tabs to switch between the answer and its ordered
-execution flow. Trace shows input and output guardrails, each LangGraph model
+execution flow. Trace shows input and output guardrails, each Agentic model
 iteration, Knowledge, Tool, MCP, Integration, or Sub-agent calls, status,
 duration, safe argument-key names, and a configuration snapshot with a
 non-reversible Prompt revision. It does not show hidden chain-of-thought, raw
 Prompt text, argument values, tool output, or credentials. A blocked or failed
 step opens Trace automatically. Gateway/model failures also return a bounded
 failure step with the stage, error type, route, and run ID for log correlation.
-Legacy Agents show a coarser boundary because that runtime does not expose
+Knowledge Agents show a coarser boundary because that mode does not expose
 per-iteration events.
 
 For an active Agent, select **View details → Edit**. NexoraAI creates or resumes
@@ -339,22 +339,45 @@ revision is rejected at publish time if the active Agent changed after the
 revision was created. Publishing uses a short server-side lock and restores the
 previous bindings if promotion fails.
 
-Playground defaults to Mail **Test** mode. LangGraph runs the real Mail Tool
-flow and validates the mailbox, template, recipient domains, and recipient
-limit, but returns a simulated success without contacting the mail provider.
-Select **Live** to use Mail Send exactly as configured for the Agent, including
-multiple calls and To, CC, or BCC recipients allowed by its Mail Binding.
-The orange Live status and warning remain visible while this mode is selected.
-Delivery is proven only when Trace marks the Mail Tool successful. If the tool
-fails, Playground replaces any model claim of success with **Email was not
-sent** and shows a safe failure reason in Trace. For a recipient-domain failure,
-edit the Agent's Mail Binding and add the required domains, or leave the domain
-list empty when the Agent may send to any domain.
-Write tools from REST, messaging, business documents, MCP, and delegation stay
-blocked in both modes. Legacy Agents cannot use Live Mail. Playground
-conversations are not added to normal Chat History. Attachments, other
-write-tool tests, automated evaluation sets, and side-by-side revision
-comparison remain later phases.
+For an Agent installed from Agent Catalog, open its Catalog details and select
+**Review upgrade**. Review the installed baseline, current Team value, and new
+Catalog value. Resolve conflicts by preserving Team changes or selecting the
+Catalog value. Team-local MCP, web search, sub-agent, and native integration
+bindings remain attached and their identifiers are not displayed in the diff.
+
+Select **Prepare private revision**, test the review-only revision in
+Playground, then return to Agent Catalog. A different Team manager must normally
+enter a decision reason and the displayed confirmation to approve it. A System
+Administrator can use the audited override. Generic Agent Publish, Edit, and
+Delete cannot bypass this approval, and any unseen revision/binding change
+invalidates approval. **Reject** removes only the upgrade revision. After an
+approved upgrade, **Rollback** restores the pre-upgrade Agent configuration,
+pinned Catalog version, and Team binding snapshot; it does not remove completed
+runs or Usage records.
+
+Playground defaults to Integration **Test** mode. The page lists enabled
+Integration capabilities and their Read or Read/Write risk. A capability may
+still require a binding; the post-Run Trace is authoritative. Read tools may
+contact their configured sources. Mail Send executes its normal mailbox,
+template, recipient-domain, and recipient-limit validation but returns a
+simulation without contacting the provider. Other writes remain blocked until
+their Integration has a governed simulator.
+
+Select **Live** to reveal **Ask** and **Full access**. Ask is the default and
+requires confirmation before every Live Run; the approved Run may perform at
+most one real write. Full access permits multiple real writes during that Run
+without another prompt. Both modes retain Agent, Team, Integration, Tool, and
+Guardrail policy. Restarting or changing the Agent resets the page to Test/Ask.
+Knowledge Agents cannot use Live Integration execution.
+
+After the Run, **Used in this Run** and Trace identify the Integration category,
+Tool, Read/Write risk, and success, blocked, or failure state. If an authoritative
+Tool result is blocked, failed, or simulated, Playground replaces any model
+claim of success with a truthful bounded result. Trace does not expose argument
+values, output, recipients, credentials, or Prompt content. Playground
+conversations are not added to normal Chat History. True mid-Tool pause/resume
+approval, non-Mail write simulators, automated evaluation sets, and side-by-side
+revision comparison remain later phases.
 
 For MCP Agents configure:
 
@@ -384,7 +407,7 @@ its own server/BFF, which retrieves the key from a secret store and calls
 NexoraAI over HTTPS.
 
 When creating a key, enter a clear application/environment name, select one or
-more active LangGraph Agents, choose only the Team-wide Data Groups that the
+more active Agentic Agents, choose only the Team-wide Data Groups that the
 application needs, optionally allow Global Knowledge, then set expiry and the
 per-minute request limit. The default expiry is 90 days.
 
@@ -559,9 +582,18 @@ credentials. Treat audit access as privileged.
 
 Open **Usage Analytics** from Chat navigation. System and Team views require
 their dashboard permissions; **My Usage** is always restricted to the signed-in
-user. Select **Cost (USD)** to review estimated cost, pricing coverage, and
-unpriced tokens/calls. An unpriced call is intentionally excluded from the cost
-total and must not be interpreted as free.
+user. Select **Cost (USD)** to review estimated cost, usage coverage, pricing
+coverage, and unpriced tokens/calls. Usage coverage is the percentage of model
+calls that reported token data. Pricing coverage is the percentage of reported
+tokens matched to the versioned Price Catalog. An unavailable or unpriced call
+must not be interpreted as free.
+
+Use the filters and breakdowns to separate **Team**, **User**, **Agent**,
+**Agent mode** (Knowledge or Agentic), **LLM route** (Built-in Providers,
+External AI Gateway, or Direct Development), **Provider**, **Model**, and
+**LLM profile**. The Team cost view is labelled **estimated allocation**. It is
+useful for internal review, but it is not a closed accounting period or an
+invoice-ready chargeback policy.
 
 Only a System Administrator sees **Price catalog**. Select **Add price version**
 and choose:
@@ -579,13 +611,81 @@ assumption note without credentials. Create a new effective-dated version when
 rates change; do not alter history. **Retire** closes the version for future
 usage while retaining historical calculations.
 
-Use **Raw CSV** for ACL-scoped call-level token/cost data and **PDF report** for
-the current period summary. Neither export includes prompts, responses,
-Knowledge, tool data, or credentials. Values are estimates in USD, not provider
-invoices. THB display and provider-billing reconciliation are not part of this
-release.
+Use **Raw CSV** for the ACL-scoped model-call ledger, **Excel report** for LLM,
+document, and audio summaries, breakdowns, and separate raw ledgers, and **PDF
+report** for a readable management summary. New model calls store a
+cost snapshot with the effective price version, so later Price Catalog changes
+do not silently alter historical estimates. Neither export includes prompts,
+responses, Knowledge, tool data, or credentials. Values are estimates in USD,
+not provider invoices. These open Usage estimates remain separate from closed
+chargeback and provider-billing reconciliation.
+
+Open the **Chargeback** tab for governed monthly allocation. Resolve **Pricing
+gaps** first; selecting **Create price version** opens the Price Catalog with
+the observed provider, model, profile, route, and first-seen effective date
+prefilled. Review the rate and its documented source before saving.
+
+When a new effective price covers a historical call that was stored as
+**Unpriced**, the open Chargeback recalculates that call and displays the number
+of repriced calls. This does not rewrite the raw Usage ledger. The value becomes
+fixed only when the completed month is closed into an immutable Finance
+snapshot.
+
+Configure the IANA timezone, display currency, shared monthly USD cost,
+allocation method, default markup, budget warning threshold, and optional Team
+budget/markup overrides. USD/THB rates are immutable effective-dated versions
+and require a source reference. InsightSphere does not fetch or silently change
+exchange rates.
+
+An open month shows actual-to-date and a linear month-end forecast. Team budget
+forecast alerts reuse the authorized System or Team mail profile and recipients
+from **Reports & alerts**. Close only a completed month after Usage/Pricing
+coverage reaches 100%, successful Audio usage is priced, and THB has an
+effective rate when selected. Type the displayed confirmation to create the
+immutable, hashed snapshot. **Void** requires a reason and retains the snapshot
+for audit; reclosing creates a new revision. Export **Finance Excel** for the
+closed Team chargeback, supporting User/Agent variable allocations, and data-
+quality evidence.
+
+Before creating a System report, open **System administration > System mail
+profiles** and create a shared platform mailbox. This mailbox is separate from
+the Integration Catalog and Team Mail Profiles, cannot be assigned to an Agent,
+and may also support future System services.
+
+Select **Reports & alerts** to configure scheduled System or Team reports.
+Choose the schedule and IANA timezone, the matching mail profile, authorized
+users, and PDF/Excel attachments. System reports accept only a System Mail
+Profile. Team reports accept only a shared Mail Profile from that Team.
+Recipients are checked again at delivery time; removing their
+dashboard permission or Team membership prevents future delivery. **Run now**
+sends only the selected policy and records the outcome in Report delivery
+history. The email subject and body state the actual Daily, Weekly, or Monthly
+schedule even when a custom policy name suggests something else. The body
+includes token coverage and pricing gaps, document processing, audio usage,
+and leading Team/User/Agent/route/provider/model/profile breakdowns. When no
+matching Price Catalog rate exists, the cost is **Unpriced** rather than zero.
+
+Optional alerts cover monthly estimated USD cost, Usage coverage, and Pricing
+coverage. Set a minimum number of model calls to avoid low-volume noise and a
+cooldown to control repeated messages. Review Alert history for the value,
+threshold, severity, and email delivery status. These alerts use InsightSphere
+estimates and data-quality coverage; they do not reconcile a provider invoice.
 
 ## 9. LLM providers
+
+### Audio profiles
+
+Use **System administration → Audio profiles** to configure speech-to-text and
+text-to-speech routes. For speech-to-text, set **Maximum clip duration** between
+10 and 3,600 seconds and **Provider timeout** between 10 and 900 seconds. The
+defaults are 600 and 120 seconds. File size remains limited to 25 MB. The App
+uses a bounded local `ffprobe` process to measure duration before contacting the
+provider and rejects a measured clip above the profile limit.
+
+Use **Test** with a representative file. The result shows measured duration,
+billed duration, model, and provider latency. Usage Analytics stores only
+metadata, status, duration, bytes, and cost; it does not store test audio or
+transcript content.
 
 Use **System administration → LLM providers → Add Provider**.
 
@@ -739,6 +839,22 @@ ingestion jobs](ingestion-jobs.md).
 
 ## 14. Production operations
 
+### System branding
+
+Open **System administration > System branding** to replace the default logo
+shown on the sign-in page and application header. Upload a PNG, JPEG, or WebP
+image no larger than 2 MB. The App verifies the real image format, removes
+embedded metadata, trims transparent padding, bounds its dimensions, and
+stores a safe PNG without stretching the artwork. Use **Restore
+default** to return to the InsightSphere logo. Only a System Administrator can
+change the logo; reading the logo is public because it is needed before users
+sign in.
+
+Agent owners can select an Agent icon from **Agent Info**. The same image rules
+apply. The icon is part of the Agent configuration, so Catalog publication,
+controlled upgrade, and rollback keep the correct version. Image bytes are not
+shown in Catalog change reviews.
+
 ### TLS
 
 The optional Nginx overlay terminates TLS, redirects HTTP to HTTPS, and keeps
@@ -782,7 +898,7 @@ secrets and stored licenses unreadable. See [Local backup and restore](local-bac
 | Symptom | Likely check |
 | --- | --- |
 | Menu is missing | Confirm System/Team context and required permission |
-| Provider Test succeeds but tools fail | Check model tool capability, Agent LangGraph runtime, and tool assignment |
+| Provider Test succeeds but tools fail | Check model tool capability, Agentic mode, and tool assignment |
 | Local Ollama is unreachable | Use `ollama:11434` inside Compose or `host.docker.internal` for a host service |
 | MCP test reports name resolution failure | The URL hostname is not resolvable/reachable from the app container |
 | Azure MCP has no resources | Verify tenant, subscription list, Client ID/secret, and Reader RBAC scope |

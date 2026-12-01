@@ -174,7 +174,19 @@ def _generic_list_messages(connection: dict[str, Any], secrets: dict[str, str], 
         client.quit()
 
 
-async def send_message(connection: dict[str, Any], secrets: dict[str, str], *, to: list[str], cc: list[str], bcc: list[str], subject: str, body: str, is_html: bool = False) -> dict[str, Any]:
+async def send_message(
+    connection: dict[str, Any],
+    secrets: dict[str, str],
+    *,
+    to: list[str],
+    cc: list[str],
+    bcc: list[str],
+    subject: str,
+    body: str,
+    is_html: bool = False,
+    attachments: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    safe_attachments = attachments or []
     provider = connection["provider"]
     if provider == "microsoft365":
         token = await _oauth_token(connection, secrets)
@@ -182,7 +194,16 @@ async def send_message(connection: dict[str, Any], secrets: dict[str, str], *, t
         def recipients(values: list[str]) -> list[dict[str, dict[str, str]]]:
             return [{"emailAddress": {"address": value}} for value in values]
 
-        payload = {"message": {"subject": subject, "body": {"contentType": "HTML" if is_html else "Text", "content": body}, "toRecipients": recipients(to), "ccRecipients": recipients(cc), "bccRecipients": recipients(bcc)}, "saveToSentItems": True}
+        graph_attachments = [
+            {
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": str(item["name"]),
+                "contentType": str(item["content_type"]),
+                "contentBytes": base64.b64encode(bytes(item["content"])).decode("ascii"),
+            }
+            for item in safe_attachments
+        ]
+        payload = {"message": {"subject": subject, "body": {"contentType": "HTML" if is_html else "Text", "content": body}, "toRecipients": recipients(to), "ccRecipients": recipients(cc), "bccRecipients": recipients(bcc), **({"attachments": graph_attachments} if graph_attachments else {})}, "saveToSentItems": True}
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
             async with session.post(f"https://graph.microsoft.com/v1.0/users/{mailbox}/sendMail", json=payload, headers=headers) as response:
@@ -203,6 +224,15 @@ async def send_message(connection: dict[str, Any], secrets: dict[str, str], *, t
         message.add_alternative(body, subtype="html")
     else:
         message.set_content(body)
+    for item in safe_attachments:
+        content_type = str(item.get("content_type") or "application/octet-stream")
+        maintype, subtype = (content_type.split("/", 1) + ["octet-stream"])[:2]
+        message.add_attachment(
+            bytes(item.get("content") or b""),
+            maintype=maintype,
+            subtype=subtype,
+            filename=str(item.get("name") or "report.bin"),
+        )
     if provider == "gmail":
         token = await _oauth_token(connection, secrets)
         mailbox = quote(connection["email_address"])

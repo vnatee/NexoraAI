@@ -51,6 +51,7 @@ import { TeamManagement } from "../TeamManagement/TeamManagement";
 import { IntegrationManagementPage } from "./Tabs/IntegrationManagementPage";
 import { DocumentProcessingPage } from "./Tabs/DocumentProcessingPage";
 import { AudioProfilesPage } from "./Tabs/AudioProfilesPage";
+import { MailIntegrationListPage } from "./Tabs/MailIntegrationListPage";
 import { LLMProviderManagement } from "../LLMProviderManagement";
 import { EmbeddingProfileManagement } from "../EmbeddingProfileManagement/EmbeddingProfileManagement";
 import { AgentAuditManagement } from "../AgentAuditManagement";
@@ -63,6 +64,7 @@ import { AgentCatalogPage } from "../AgentCatalog/AgentCatalogPage";
 import { IdentityManagementPage } from "./Tabs/IdentityManagementPage";
 import { Dashboard } from "../DashBoard/Dashboard";
 import FeedbackDashboardDialog from "../FeedbackDashboard/FeedbackDashboardDialog";
+import { SystemBrandingPage } from "./Tabs/SystemBrandingPage";
 
 interface Props {
     open: boolean;
@@ -302,6 +304,16 @@ export function TeamManagementTabsDialog({ open, onClose, is_sys_admin, selectTe
             element: <SystemHealthManagement />
         },
         {
+            id: "system-branding",
+            label: "System branding",
+            permission: [],
+            group: "system",
+            scope: "system",
+            systemAdminOnly: true,
+            selfPadded: true,
+            element: <SystemBrandingPage />
+        },
+        {
             id: "llm-providers",
             label: "AI runtime & models",
             permission: ["Manage users", "Manage teams"],
@@ -338,6 +350,16 @@ export function TeamManagementTabsDialog({ open, onClose, is_sys_admin, selectTe
             systemAdminOnly: true,
             selfPadded: true,
             element: <AudioProfilesPage />
+        },
+        {
+            id: "system-mail-profiles",
+            label: "System mail profiles",
+            permission: [],
+            group: "system",
+            scope: "system",
+            systemAdminOnly: true,
+            selfPadded: true,
+            element: <MailIntegrationListPage team={null} scope="system" />
         },
         {
             id: "agent-audit",

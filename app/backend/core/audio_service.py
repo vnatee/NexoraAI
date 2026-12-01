@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import shutil
+import subprocess
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -14,16 +19,87 @@ MAX_SPEECH_TEXT_CHARACTERS = 20_000
 MAX_AUDIO_OUTPUT_BYTES = 25 * 1024 * 1024
 SUPPORTED_AUDIO_TYPES = {
     "audio/mpeg": {".mp3"},
+    "audio/mp3": {".mp3"},
     "audio/mp4": {".m4a", ".mp4"},
+    "video/mp4": {".mp4"},
     "audio/ogg": {".ogg", ".oga"},
+    "application/ogg": {".ogg", ".oga"},
     "audio/wav": {".wav"},
+    "audio/x-wav": {".wav"},
+    "audio/vnd.wave": {".wav"},
     "audio/webm": {".webm"},
     "audio/x-m4a": {".m4a"},
+    "application/octet-stream": {".mp3", ".m4a", ".mp4", ".ogg", ".oga", ".wav", ".webm"},
+}
+
+CANONICAL_AUDIO_TYPES = {
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".wav": "audio/wav",
+    ".webm": "audio/webm",
 }
 
 
 class AudioServiceError(ValueError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_code: str = "audio_error",
+        measured_seconds: float = 0,
+        duration_source: str = "unknown",
+        input_bytes: int = 0,
+        latency_ms: int = 0,
+    ) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.measured_seconds = max(0.0, float(measured_seconds or 0))
+        self.duration_source = duration_source
+        self.input_bytes = max(0, int(input_bytes or 0))
+        self.latency_ms = max(0, int(latency_ms or 0))
+
+
+def _probe_audio_duration(content: bytes, extension: str) -> tuple[float, str]:
+    """Measure untrusted media with a bounded local ffprobe process."""
+    executable = shutil.which("ffprobe")
+    if not executable:
+        return 0.0, "unknown"
+    path = ""
+    try:
+        with tempfile.NamedTemporaryFile(suffix=extension, delete=False) as handle:
+            handle.write(content)
+            path = handle.name
+        completed = subprocess.run(
+            [
+                executable,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "json",
+                path,
+            ],
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        if completed.returncode != 0 or len(completed.stdout) > 64_000:
+            return 0.0, "unknown"
+        payload = json.loads(completed.stdout.decode("utf-8", errors="replace"))
+        duration = float((payload.get("format") or {}).get("duration") or 0)
+        return (round(duration, 3), "ffprobe") if duration > 0 else (0.0, "unknown")
+    except (OSError, ValueError, subprocess.SubprocessError, json.JSONDecodeError):
+        return 0.0, "unknown"
+    finally:
+        if path:
+            try:
+                Path(path).unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _audio_signature(content: bytes, extension: str) -> bool:
@@ -50,7 +126,10 @@ def validate_audio_input(filename: object, content_type: object, content: bytes)
         raise AudioServiceError("Audio input must contain 1 byte to 25 MB")
     if not _audio_signature(content, extension):
         raise AudioServiceError("Audio content does not match its filename and content type")
-    return safe_name, normalized_type
+    # Browsers and operating systems report several MIME aliases for the same
+    # audio container. The signature check above is authoritative; send a
+    # stable canonical MIME type to the transcription provider.
+    return safe_name, CANONICAL_AUDIO_TYPES[extension]
 
 
 def _headers(profile: dict[str, Any]) -> dict[str, str]:
@@ -97,11 +176,25 @@ async def transcribe_audio(
     if profile.get("enabled") is False or profile.get("supports_input") is False:
         raise AudioServiceError("The selected audio profile does not allow transcription")
     safe_name, normalized_type = validate_audio_input(filename, content_type, content)
+    extension = Path(safe_name).suffix.lower()
+    measured_seconds, duration_source = await asyncio.to_thread(
+        _probe_audio_duration, content, extension
+    )
+    maximum_seconds = max(10, int(profile.get("max_transcription_seconds") or 600))
+    if measured_seconds > maximum_seconds:
+        raise AudioServiceError(
+            f"Audio duration must not exceed {maximum_seconds} seconds",
+            error_code="duration_limit_exceeded",
+            measured_seconds=measured_seconds,
+            duration_source=duration_source,
+            input_bytes=len(content),
+        )
     data = {"model": str(profile.get("transcription_model") or "")}
     if language.strip():
         data["language"] = language.strip()[:20]
     owned_client = client is None
-    session = client or httpx.AsyncClient(timeout=httpx.Timeout(120))
+    timeout_seconds = max(10, int(profile.get("transcription_timeout_seconds") or 120))
+    session = client or httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds))
     started = time.perf_counter()
     try:
         response = await session.post(
@@ -112,7 +205,10 @@ async def transcribe_audio(
             files={"file": (safe_name, content, normalized_type)},
         )
         if response.status_code >= 400:
-            raise AudioServiceError(f"Audio transcription provider returned HTTP {response.status_code}")
+            raise AudioServiceError(
+                f"Audio transcription provider returned HTTP {response.status_code}",
+                error_code="provider_http_error",
+            )
         payload = response.json()
         if not isinstance(payload, dict):
             raise AudioServiceError("Audio transcription provider returned an invalid response")
@@ -120,17 +216,51 @@ async def transcribe_audio(
         if not text:
             raise AudioServiceError("Audio transcription provider returned no text")
         usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+        provider_seconds = max(
+            0, float(usage.get("seconds") or payload.get("duration") or 0)
+        )
+        billed_seconds = provider_seconds or measured_seconds
         return {
             "text": text,
             "model": str(payload.get("model") or profile.get("transcription_model") or ""),
-            "audio_seconds": max(0, float(usage.get("seconds") or payload.get("duration") or 0)),
+            "audio_seconds": measured_seconds or provider_seconds,
+            "measured_seconds": measured_seconds,
+            "provider_reported_seconds": provider_seconds,
+            "billed_seconds": billed_seconds,
+            "duration_source": duration_source if measured_seconds else (
+                "provider" if provider_seconds else "unknown"
+            ),
+            "billing_duration_source": (
+                "provider" if provider_seconds else "measured_fallback" if measured_seconds else "unknown"
+            ),
             "latency_ms": round((time.perf_counter() - started) * 1000),
             "input_bytes": len(content),
         }
     except (httpx.HTTPError, ValueError) as error:
         if isinstance(error, AudioServiceError):
+            error.measured_seconds = error.measured_seconds or measured_seconds
+            error.duration_source = (
+                error.duration_source
+                if error.duration_source != "unknown"
+                else duration_source
+            )
+            error.input_bytes = error.input_bytes or len(content)
+            error.latency_ms = error.latency_ms or round(
+                (time.perf_counter() - started) * 1000
+            )
             raise
-        raise AudioServiceError("Audio transcription provider is unavailable") from error
+        error_code = (
+            "provider_timeout" if isinstance(error, httpx.TimeoutException)
+            else "provider_unavailable"
+        )
+        raise AudioServiceError(
+            "Audio transcription provider is unavailable",
+            error_code=error_code,
+            measured_seconds=measured_seconds,
+            duration_source=duration_source,
+            input_bytes=len(content),
+            latency_ms=round((time.perf_counter() - started) * 1000),
+        ) from error
     finally:
         if owned_client:
             await session.aclose()
@@ -168,9 +298,15 @@ async def synthesize_speech(
             json=request_body,
         )
         if response.status_code >= 400:
-            raise AudioServiceError(f"Speech provider returned HTTP {response.status_code}")
+            raise AudioServiceError(
+                f"Speech provider returned HTTP {response.status_code}",
+                error_code="provider_http_error",
+            )
         if not response.content or len(response.content) > MAX_AUDIO_OUTPUT_BYTES:
-            raise AudioServiceError("Speech provider returned an empty or oversized audio response")
+            raise AudioServiceError(
+                "Speech provider returned an empty or oversized audio response",
+                error_code="provider_response_invalid",
+            )
         return {
             "content": response.content,
             "content_type": response.headers.get("content-type", f"audio/{response_format}").split(";", 1)[0],
@@ -179,8 +315,20 @@ async def synthesize_speech(
             "characters": len(normalized_text),
             "output_bytes": len(response.content),
         }
-    except httpx.HTTPError as error:
-        raise AudioServiceError("Speech provider is unavailable") from error
+    except (httpx.HTTPError, AudioServiceError) as error:
+        latency_ms = round((time.perf_counter() - started) * 1000)
+        if isinstance(error, AudioServiceError):
+            error.latency_ms = error.latency_ms or latency_ms
+            raise
+        raise AudioServiceError(
+            "Speech provider is unavailable",
+            error_code=(
+                "provider_timeout"
+                if isinstance(error, httpx.TimeoutException)
+                else "provider_unavailable"
+            ),
+            latency_ms=latency_ms,
+        ) from error
     finally:
         if owned_client:
             await session.aclose()

@@ -38,7 +38,7 @@ adapter.
 1. A LINE Official Account with a Messaging API channel.
 2. Its Channel Secret and long-lived Channel Access Token.
 3. A public NexoraAI HTTPS deployment.
-4. An active LangGraph Agent.
+4. An active Agentic Agent.
 5. Published External Knowledge for that Agent.
 6. A dedicated `external_customer` key that permits the Agent and only the
    required External Knowledge.
@@ -158,7 +158,7 @@ Common failures:
 - **503 not configured**: one or more required environment variables is empty.
 - **Nexora job creation 401/403**: API key is invalid, expired, revoked, or does
   not permit the selected Agent.
-- **Nexora job creation 409**: Agent is inactive, not LangGraph, or has stale
+- **Nexora job creation 409**: Agent is inactive, not Agentic, or has stale
   configuration.
 - **No response for an allowed user**: verify the source ID allowlist and LINE
   push-message permissions.

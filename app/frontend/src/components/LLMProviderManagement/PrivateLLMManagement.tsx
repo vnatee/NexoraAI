@@ -47,11 +47,12 @@ import {
     listPrivateLLMRolloutsApi,
     managePrivateLLMModelApi,
     preflightPrivateLLMModelApi,
+    runPrivateLLMReadinessApi,
     testPrivateLLMModelApi,
     transitionPrivateLLMRolloutApi,
     updatePrivateLLMSettingsApi
 } from "../../api";
-import type { AIGatewaySettings, PrivateLLMCatalogModel, PrivateLLMCatalogSpec, PrivateLLMInventory, PrivateLLMModel, PrivateLLMModelAction, PrivateLLMModelPreflight, PrivateLLMModelTestResult, PrivateLLMRollout, PrivateLLMSettings } from "../../api/models";
+import type { AIGatewaySettings, PrivateLLMCatalogModel, PrivateLLMCatalogSpec, PrivateLLMInventory, PrivateLLMModel, PrivateLLMModelAction, PrivateLLMModelPreflight, PrivateLLMModelTestResult, PrivateLLMReadiness, PrivateLLMRollout, PrivateLLMSettings } from "../../api/models";
 import { getToken } from "../../authConfig";
 
 const bytes = (value: number) => {
@@ -64,7 +65,7 @@ const ratio = (used: number, total: number) => total > 0 ? `${(used / total * 10
 const stateColor = (state: string): "success" | "warning" | "error" | "default" => {
     const normalized = state.toLowerCase();
     if (["ready", "running", "active", "rolled_back"].includes(normalized)) return "success";
-    if (["pending_approval", "pending", "starting", "initializing", "downloading"].includes(normalized)) return "warning";
+    if (["degraded", "pending_approval", "pending", "starting", "initializing", "downloading"].includes(normalized)) return "warning";
     if (["error", "unreachable", "not_ready"].includes(normalized)) return "error";
     return "default";
 };
@@ -74,6 +75,7 @@ export function PrivateLLMManagement({ onConfigureGateway }: { onConfigureGatewa
     const [settings, setSettings] = useState<PrivateLLMSettings | null>(null);
     const [gateway, setGateway] = useState<AIGatewaySettings | null>(null);
     const [inventory, setInventory] = useState<PrivateLLMInventory | null>(null);
+    const [readiness, setReadiness] = useState<PrivateLLMReadiness | null>(null);
     const [rollouts, setRollouts] = useState<PrivateLLMRollout[]>([]);
     const [baseUrl, setBaseUrl] = useState("");
     const [consoleUrl, setConsoleUrl] = useState("");
@@ -386,6 +388,22 @@ export function PrivateLLMManagement({ onConfigureGateway }: { onConfigureGatewa
         }
     };
 
+    const runReadiness = async () => {
+        setBusy(true);
+        setReadiness(null);
+        try {
+            const token = await getToken(instance);
+            if (!token) throw new Error("No authentication token");
+            const result = await runPrivateLLMReadinessApi(token);
+            setReadiness(result);
+            await load(true);
+        } catch (error) {
+            setNotice({ severity: "error", text: error instanceof Error ? error.message : "Inference readiness check failed" });
+        } finally {
+            setBusy(false);
+        }
+    };
+
     if (loading && !settings) return <Box display="flex" justifyContent="center" py={7}><CircularProgress /></Box>;
 
     return (
@@ -403,6 +421,7 @@ export function PrivateLLMManagement({ onConfigureGateway }: { onConfigureGatewa
                         </Box>
                         <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
                             <Button variant="outlined" startIcon={<RefreshIcon />} disabled={busy || !settings?.base_url} onClick={() => void load(true)}>Refresh</Button>
+                            <Button variant="outlined" startIcon={<ScienceOutlinedIcon />} disabled={busy || !settings?.base_url} onClick={() => void runReadiness()}>Check readiness</Button>
                             <Button variant="outlined" startIcon={<SettingsOutlinedIcon />} onClick={() => setShowConnectionSettings(value => !value)}>Connection</Button>
                             <Button
                                 component="a"
@@ -422,6 +441,12 @@ export function PrivateLLMManagement({ onConfigureGateway }: { onConfigureGatewa
                         Govern private model capacity, deployments, and controlled routing from InsightSphere. The infrastructure credential is encrypted and is never returned to the browser.
                     </Typography>
                     {!settings?.base_url && <Alert severity="warning">Configure the private infrastructure connection before deploying or managing models.</Alert>}
+                    {readiness && (
+                        <Alert severity={readiness.status === "ready" ? "success" : readiness.status === "degraded" ? "warning" : "error"}>
+                            Inference readiness: {readiness.status}. {readiness.summary.models_ready}/{readiness.summary.models_checked} models answered a real probe; {readiness.summary.ready_workers}/{readiness.summary.workers} workers are ready.
+                            {readiness.summary.stuck_instances > 0 ? ` ${readiness.summary.stuck_instances} instance(s) are stuck.` : ""}
+                        </Alert>
+                    )}
                     <Collapse in={showConnectionSettings}>
                     <Stack spacing={2} pt={1}>
                     <Stack direction={{ xs: "column", md: "row" }} spacing={1.5}>
@@ -489,21 +514,34 @@ export function PrivateLLMManagement({ onConfigureGateway }: { onConfigureGatewa
                             ["Allocated VRAM", bytes(inventory.summary.vram_allocated_bytes)],
                             ["Schedulable VRAM", bytes(inventory.summary.vram_schedulable_bytes)],
                             ["Ready models", `${inventory.summary.ready_models}/${inventory.summary.models}`],
-                            ["Running instances", inventory.summary.running_instances]
+                            ["Running instances", inventory.summary.running_instances],
+                            ["Multi-worker models", inventory.summary.multi_worker_models],
+                            ["Stuck instances", inventory.summary.stuck_instances]
                         ].map(([label, value]) => <Paper variant="outlined" sx={{ p: 2 }} key={String(label)}><Typography variant="overline" color="text.secondary">{label}</Typography><Typography variant="h5">{value}</Typography></Paper>)}
                     </Box>
+                    {readiness && readiness.models.length > 0 && (
+                        <Paper variant="outlined" sx={{ p: 2 }}>
+                            <Typography variant="h6" mb={1}>Inference readiness</Typography>
+                            <TableContainer>
+                                <Table size="small">
+                                    <TableHead><TableRow><TableCell>Model</TableCell><TableCell>Probe</TableCell><TableCell>Latency</TableCell><TableCell>Detail</TableCell></TableRow></TableHead>
+                                    <TableBody>{readiness.models.map(item => <TableRow key={String(item.model_id)}><TableCell>{item.model}</TableCell><TableCell><Chip size="small" color={stateColor(item.status)} label={item.status} /></TableCell><TableCell>{item.latency_ms ? `${item.latency_ms} ms` : "—"}</TableCell><TableCell>{item.error_code ? item.error_code.replaceAll("_", " ") : "Inference succeeded"}</TableCell></TableRow>)}</TableBody>
+                                </Table>
+                            </TableContainer>
+                        </Paper>
+                    )}
                     <Paper variant="outlined" sx={{ p: 2 }}>
                         <Typography variant="h6" mb={1}>Workers and capacity</Typography>
                         <TableContainer>
                             <Table size="small">
-                                <TableHead><TableRow><TableCell>Worker</TableCell><TableCell>Status</TableCell><TableCell>GPUs</TableCell><TableCell>Physical VRAM</TableCell><TableCell>Allocated</TableCell><TableCell>Schedulable</TableCell><TableCell>GPU compute</TableCell><TableCell>CPU</TableCell><TableCell>RAM</TableCell></TableRow></TableHead>
+                                <TableHead><TableRow><TableCell>Worker</TableCell><TableCell>Status</TableCell><TableCell>Heartbeat</TableCell><TableCell>GPUs</TableCell><TableCell>Physical VRAM</TableCell><TableCell>Allocated</TableCell><TableCell>Schedulable</TableCell><TableCell>GPU compute</TableCell><TableCell>CPU</TableCell><TableCell>RAM</TableCell></TableRow></TableHead>
                                 <TableBody>{inventory.workers.map(worker => {
                                     const total = worker.gpus.reduce((sum, gpu) => sum + gpu.memory_total_bytes, 0);
                                     const used = worker.gpus.reduce((sum, gpu) => sum + gpu.memory_used_bytes, 0);
                                     const allocated = worker.gpus.reduce((sum, gpu) => sum + gpu.memory_allocated_bytes, 0);
                                     const schedulable = worker.gpus.reduce((sum, gpu) => sum + gpu.memory_schedulable_bytes, 0);
                                     const compute = worker.gpus.length > 0 ? worker.gpus.reduce((sum, gpu) => sum + gpu.utilization_percent, 0) / worker.gpus.length : 0;
-                                    return <TableRow key={String(worker.id)}><TableCell>{worker.name}</TableCell><TableCell><Chip size="small" color={stateColor(worker.state)} label={worker.state} /></TableCell><TableCell>{worker.gpus.map(gpu => gpu.name).join(", ") || "CPU only"}</TableCell><TableCell>{bytes(used)} / {bytes(total)} ({ratio(used, total)})</TableCell><TableCell>{bytes(allocated)}</TableCell><TableCell>{bytes(schedulable)}</TableCell><TableCell>{compute.toFixed(0)}%</TableCell><TableCell>{worker.cpu_utilization_percent.toFixed(0)}%</TableCell><TableCell>{bytes(Math.max(0, worker.memory_total_bytes - worker.memory_used_bytes))} free</TableCell></TableRow>;
+                                    return <TableRow key={String(worker.id)}><TableCell>{worker.name}</TableCell><TableCell><Chip size="small" color={worker.heartbeat_stale ? "error" : stateColor(worker.state)} label={worker.heartbeat_stale ? "stale" : worker.state} /></TableCell><TableCell>{worker.heartbeat_age_seconds == null ? "—" : `${worker.heartbeat_age_seconds}s ago`}</TableCell><TableCell>{worker.gpus.map(gpu => gpu.name).join(", ") || "CPU only"}</TableCell><TableCell>{bytes(used)} / {bytes(total)} ({ratio(used, total)})</TableCell><TableCell>{bytes(allocated)}</TableCell><TableCell>{bytes(schedulable)}</TableCell><TableCell>{compute.toFixed(0)}%</TableCell><TableCell>{worker.cpu_utilization_percent.toFixed(0)}%</TableCell><TableCell>{bytes(Math.max(0, worker.memory_total_bytes - worker.memory_used_bytes))} free</TableCell></TableRow>;
                                 })}</TableBody>
                             </Table>
                         </TableContainer>
@@ -515,13 +553,15 @@ export function PrivateLLMManagement({ onConfigureGateway }: { onConfigureGatewa
                         </Box>
                         <TableContainer>
                             <Table size="small">
-                                <TableHead><TableRow><TableCell>Model</TableCell><TableCell>Status</TableCell><TableCell>Backend</TableCell><TableCell>Ready replicas</TableCell><TableCell>Stale</TableCell><TableCell align="right">Actions</TableCell></TableRow></TableHead>
+                                <TableHead><TableRow><TableCell>Model</TableCell><TableCell>Operational</TableCell><TableCell>GPUStack</TableCell><TableCell>Backend</TableCell><TableCell>Ready replicas</TableCell><TableCell>Workers</TableCell><TableCell>Placement</TableCell><TableCell align="right">Actions</TableCell></TableRow></TableHead>
                                 <TableBody>{inventory.models.map(model => <TableRow key={String(model.id)}>
                                     <TableCell>{model.name}</TableCell>
+                                    <TableCell><Chip size="small" color={stateColor(model.operational_state)} label={model.operational_state} /></TableCell>
                                     <TableCell><Chip size="small" color={stateColor(model.state)} label={model.state} /></TableCell>
                                     <TableCell>{[model.backend, model.backend_version].filter(Boolean).join(" ") || "—"}</TableCell>
                                     <TableCell>{model.ready_replicas}/{model.replicas}</TableCell>
-                                    <TableCell>{model.stale ? "Yes" : "No"}</TableCell>
+                                    <TableCell>{model.ready_workers}{inventory.summary.ready_workers > 1 ? `/${inventory.summary.ready_workers}` : ""}</TableCell>
+                                    <TableCell>{model.stuck_instances > 0 ? `${model.stuck_instances} stuck` : model.placement_strategy || "—"}</TableCell>
                                     <TableCell align="right">
                                         <Stack direction="row" spacing={0.5} justifyContent="flex-end">
                                             <Button size="small" startIcon={<ScienceOutlinedIcon />} disabled={busy || model.state.toLowerCase() !== "running" || model.ready_replicas < 1 || !model.categories.includes("llm")} onClick={() => { setTestModel(model); setTestResult(null); }}>Test</Button>
@@ -716,6 +756,9 @@ export function PrivateLLMManagement({ onConfigureGateway }: { onConfigureGatewa
                             InputProps={{ readOnly: catalogMode }}
                         />
                         <TextField type="number" label="Replicas" value={deployReplicas} onChange={event => setDeployReplicas(Number(event.target.value))} inputProps={{ min: 1, max: 100 }} helperText="Start with 1. Each replica consumes additional GPU capacity." />
+                        {(inventory?.summary.ready_workers || 0) > 1 && deployReplicas < 2 && (
+                            <Alert severity="warning">This cluster has multiple Ready workers, but one replica has no worker failover. Use at least two replicas for a production route after confirming GPU capacity.</Alert>
+                        )}
                         <Paper variant="outlined" sx={{ p: 2 }}>
                             <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ xs: "stretch", sm: "center" }} spacing={1}>
                                 <Box>
@@ -772,7 +815,12 @@ export function PrivateLLMManagement({ onConfigureGateway }: { onConfigureGatewa
                             {modelAction?.action === "scale" && `Change the desired replica count for ${modelAction.model.name}. Setting zero stops the model.`}
                         </Alert>
                         {modelAction?.action === "scale" && (
-                            <TextField autoFocus type="number" label="Desired replicas" value={scaleReplicas} onChange={event => setScaleReplicas(Number(event.target.value))} inputProps={{ min: 0, max: 100 }} />
+                            <>
+                                <TextField autoFocus type="number" label="Desired replicas" value={scaleReplicas} onChange={event => setScaleReplicas(Number(event.target.value))} inputProps={{ min: 0, max: 100 }} helperText={`${inventory?.summary.ready_workers || 0} Ready worker(s). GPUStack will keep spread placement when capacity permits.`} />
+                                {scaleReplicas > 1 && (inventory?.summary.ready_workers || 0) < 2 && (
+                                    <Alert severity="warning">High availability requires at least two Ready workers. Scaling replicas now cannot protect against loss of this worker.</Alert>
+                                )}
+                            </>
                         )}
                         <Typography variant="body2" color="text.secondary">
                             GPUStack applies this asynchronously. InsightSphere will refresh the observed status after the request is accepted.

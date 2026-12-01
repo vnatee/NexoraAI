@@ -82,6 +82,16 @@ def _configure(monkeypatch):
     audit = _Collection()
     monkeypatch.setattr(license_settings, "collection", settings)
     monkeypatch.setattr(license_settings, "audit_collection", audit)
+    monkeypatch.setattr(
+        license_settings,
+        "named_seat_summary",
+        lambda capacity: {"capacity": capacity, "assigned": 0, "available": capacity, "bootstrap_exempt_user_id": "admin-1"},
+    )
+    monkeypatch.setattr(
+        license_settings,
+        "reconcile_active_users",
+        lambda capacity, **_kwargs: {"capacity": capacity, "assigned": 0, "available": capacity, "bootstrap_exempt_user_id": "admin-1"},
+    )
     monkeypatch.setenv("APP_DATA_ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
     return settings, audit
 
@@ -147,6 +157,7 @@ def test_import_encrypts_raw_key_and_returns_only_safe_claims(monkeypatch):
     )
 
     assert imported["status"] == "active"
+    assert imported["audit_mode"] is False
     assert imported["license"]["features"] == {"mcp": True, "ocr": True}
     assert restored["license"]["license_id"] == "license-001"
     assert raw_license not in str(stored)

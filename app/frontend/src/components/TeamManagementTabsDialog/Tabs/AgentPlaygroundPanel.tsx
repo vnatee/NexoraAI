@@ -10,6 +10,10 @@ import {
     Chip,
     CircularProgress,
     Divider,
+    Dialog,
+    DialogActions,
+    DialogContent,
+    DialogTitle,
     FormControl,
     InputLabel,
     ListItemText,
@@ -38,8 +42,10 @@ import {
     Config,
     configApi,
     EvidenceMatrixOptions,
+    PreparedAudioInput,
     EffectiveAccessResponse,
     getEffectiveAccess,
+    deleteConversationAudioApi,
     runAgentPlaygroundApi
 } from "../../../api";
 import { getToken } from "../../../authConfig";
@@ -50,10 +56,19 @@ type PlaygroundMessage = {
     content: string;
 };
 
+type PlaygroundRunInput = {
+    question: string;
+    attachments: ChatAttachmentInput[];
+    documents: ChatDocumentAttachment[];
+    evidenceOptions?: EvidenceMatrixOptions;
+    audio?: PreparedAudioInput[];
+};
+
 type Props = {
     agent: Agent | null;
     teamId?: string;
     disabled?: boolean;
+    disabledReason?: string;
     onPrepareRun: () => Promise<Agent>;
 };
 
@@ -62,7 +77,7 @@ const SCOPE_OPTIONS = [
     { id: "personal", label: "Personal" }
 ];
 
-export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepareRun }: Props) {
+export function AgentPlaygroundPanel({ agent, teamId, disabled = false, disabledReason, onPrepareRun }: Props) {
     const { instance } = useMsal();
     const [messages, setMessages] = useState<PlaygroundMessage[]>([]);
     const [running, setRunning] = useState(false);
@@ -73,29 +88,32 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
     const [access, setAccess] = useState<EffectiveAccessResponse | null>(null);
     const [selectedScopes, setSelectedScopes] = useState<string[]>(["global"]);
     const [selectedDataGroupIds, setSelectedDataGroupIds] = useState<string[]>([]);
-    const [mailMode, setMailMode] = useState<"test" | "live">("test");
+    const [executionMode, setExecutionMode] = useState<"test" | "live">("test");
+    const [livePermission, setLivePermission] = useState<"ask" | "full_access">("ask");
+    const [pendingLiveRun, setPendingLiveRun] = useState<PlaygroundRunInput | null>(null);
+    const pendingLiveDecisionRef = useRef<{ resolve: () => void; reject: (reason: Error) => void } | null>(null);
     const [appConfig, setAppConfig] = useState<Config | null>(null);
     const [conversationId, setConversationId] = useState(() => crypto.randomUUID());
     const conversationEndRef = useRef<HTMLDivElement | null>(null);
 
     const isDraft = agent?.lifecycle_status === "draft";
-    const usesLangGraph = appConfig?.agentRuntimeMode === "langgraph"
-        || (appConfig?.agentRuntimeMode !== "legacy" && agent?.config?.runtime === "langgraph");
+    const usesAgenticMode = appConfig?.agentModePolicy === "agentic"
+        || (appConfig?.agentModePolicy === "per_agent" && agent?.config?.agent_mode === "agentic");
     const selectedProfileId = agent?.config?.llm_profile_id ?? "system";
     const selectedProfile = appConfig?.llmProfiles.find(profile => profile.id === selectedProfileId);
     const modelSupportsVision = selectedProfile?.supportsVision
         ?? (selectedProfileId === "system" && appConfig?.showGPT4VOptions === true);
     const imageInputEnabled = agent?.config?.image_input_enabled === true;
     const documentInputEnabled = agent?.config?.document_attachments_enabled !== false;
-    const imagesAvailable = imageInputEnabled && modelSupportsVision && !usesLangGraph;
+    const imagesAvailable = imageInputEnabled && modelSupportsVision && !usesAgenticMode;
     const documentsAvailable = documentInputEnabled && appConfig?.chatDocumentAttachmentsEnabled === true;
     const showAttachmentButton = imageInputEnabled || documentInputEnabled;
     const imageDisabledReason = !imageInputEnabled
         ? "Image input is disabled in Agent configuration."
         : !modelSupportsVision
           ? "The selected LLM Profile is not marked as vision-capable."
-          : usesLangGraph
-            ? "Image attachments are not supported by the LangGraph runtime yet."
+          : usesAgenticMode
+            ? "Image attachments are not supported by Agentic mode yet."
             : undefined;
     const attachmentDisabledReason = documentInputEnabled && !appConfig?.chatDocumentAttachmentsEnabled
         ? "Private document attachment storage is not configured for this deployment."
@@ -106,7 +124,11 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
         setLastResult(null);
         setActiveView("chat");
         setError("");
-        setMailMode("test");
+        setExecutionMode("test");
+        setLivePermission("ask");
+        setPendingLiveRun(null);
+        pendingLiveDecisionRef.current?.reject(new Error("Live Run was cancelled because the Agent changed."));
+        pendingLiveDecisionRef.current = null;
         setConversationId(crypto.randomUUID());
         setStatus(isDraft ? "Private draft · not tested yet" : "Playground requires a private draft");
     }, [agent?._id, isDraft]);
@@ -145,20 +167,89 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
         return selectedDataGroupIds.map(id => names.get(id) ?? id);
     }, [access, selectedDataGroupIds]);
 
-    const restart = () => {
+    const enabledMessageInputs = useMemo(() => {
+        const values: Array<{ id: string; label: string; available: boolean; unavailableReason?: string }> = [];
+        if (agent?.config?.document_attachments_enabled !== false) {
+            values.push({
+                id: "document_attachments",
+                label: "Document files",
+                available: appConfig?.chatDocumentAttachmentsEnabled === true,
+                unavailableReason: "storage unavailable"
+            });
+        }
+        if (agent?.config?.image_input_enabled === true) {
+            values.push({
+                id: "image_input",
+                label: "Images",
+                available: imagesAvailable,
+                unavailableReason: usesAgenticMode ? "not supported in Agentic mode" : "model does not support vision"
+            });
+        }
+        if ((agent?.config?.audio_profile_id ?? "disabled") !== "disabled") {
+            values.push({ id: "audio_input", label: "Audio", available: true });
+        }
+        return values;
+    }, [agent?.config?.audio_profile_id, agent?.config?.document_attachments_enabled, agent?.config?.image_input_enabled, appConfig?.chatDocumentAttachmentsEnabled, imagesAvailable, usesAgenticMode]);
+
+    const availableIntegrations = useMemo(() => {
+        const settings = agent?.config?.tool_settings;
+        if (!settings) return [];
+        const values: Array<{ id: string; label: string; access: "Read" | "Read/Write" | "Render" }> = [];
+        if (settings.knowledge_search !== "disabled") values.push({ id: "knowledge", label: "Knowledge", access: "Read" });
+        if (settings.external_database) values.push({ id: "database", label: "Database", access: "Read" });
+        if (settings.rest_integrations) values.push({ id: "external_api", label: "REST API", access: "Read/Write" });
+        if (settings.mail) values.push({ id: "mail", label: "Mail", access: "Read/Write" });
+        if (settings.business_documents) values.push({ id: "documents", label: "Business document Integration", access: "Read/Write" });
+        if (settings.messaging) values.push({ id: "messaging", label: "Messaging", access: "Read/Write" });
+        if (settings.mcp) values.push({ id: "mcp", label: "MCP", access: "Read/Write" });
+        if (settings.web_search) values.push({ id: "web_search", label: "Web search", access: "Read" });
+        return values;
+    }, [agent?.config?.tool_settings]);
+
+    const integrationLabel = (source: string) => ({
+        rag: "Knowledge",
+        database: "Database",
+        external_api: "REST API",
+        mail: "Mail",
+        documents: "Business documents",
+        messaging: "Messaging",
+        mcp: "MCP",
+        web_search: "Web search",
+        chart: "Chart"
+    }[source] ?? source);
+
+    const usedIntegrations = useMemo(() => Array.from(new Set(
+        (lastResult?.diagnostics.tools ?? []).map(tool => integrationLabel(tool.source))
+    )), [lastResult]);
+
+    const restart = async () => {
+        try {
+            const token = await getToken(instance);
+            if (token) await deleteConversationAudioApi(conversationId, token);
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : "Unable to clear Playground audio");
+            return;
+        }
         setMessages([]);
         setLastResult(null);
         setActiveView("chat");
         setError("");
+        setExecutionMode("test");
+        setLivePermission("ask");
+        setPendingLiveRun(null);
+        pendingLiveDecisionRef.current?.reject(new Error("Live Run was cancelled by Restart."));
+        pendingLiveDecisionRef.current = null;
         setConversationId(crypto.randomUUID());
         setStatus("Private draft · conversation cleared");
     };
 
-    const run = async (
+    const executeRun = async (
         question: string,
         attachments: ChatAttachmentInput[] = [],
         documents: ChatDocumentAttachment[] = [],
-        evidenceOptions?: EvidenceMatrixOptions
+        evidenceOptions?: EvidenceMatrixOptions,
+        audio?: PreparedAudioInput[],
+        approvalConfirmation?: string
     ) => {
         if (!teamId || !isDraft || disabled || running) return;
         setError("");
@@ -171,7 +262,7 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
             if (savedAgent.lifecycle_status !== "draft") {
                 throw new Error("Playground requires a private Agent draft");
             }
-            setStatus(`Draft saved · running ${mailMode} mail mode…`);
+            setStatus(`Draft saved · running ${executionMode}${executionMode === "live" ? ` · ${livePermission === "ask" ? "Ask" : "Full access"}` : ""}…`);
             const token = await getToken(instance);
             if (!token) throw new Error("Authentication is required");
             const result = await runAgentPlaygroundApi(
@@ -180,14 +271,17 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                 pendingMessages,
                 selectedScopes,
                 selectedDataGroupIds,
-                mailMode,
+                executionMode,
+                livePermission,
                 token,
                 {
                     conversationId,
                     attachments,
                     documents,
+                    audioAttachmentIds: audio?.map(item => item.id),
                     evidenceMatrix: evidenceOptions?.evidenceMatrix,
-                    attachmentEvidenceScope: evidenceOptions?.attachmentEvidenceScope
+                    attachmentEvidenceScope: evidenceOptions?.attachmentEvidenceScope,
+                    approvalConfirmation
                 }
             );
             setMessages(previous => [...previous, { role: "assistant", content: result.answer }]);
@@ -195,7 +289,7 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
             if ((result.diagnostics.steps ?? []).some(step => step.status === "error" || step.status === "blocked")) {
                 setActiveView("trace");
             }
-            setStatus(`Draft saved · tested with ${result.diagnostics.runtime} · ${result.diagnostics.mail_mode} mail`);
+            setStatus(`Draft saved · ${result.diagnostics.execution_mode}${result.diagnostics.execution_mode === "live" ? ` · ${result.diagnostics.live_permission === "ask" ? "Ask" : "Full access"}` : ""} · ${result.diagnostics.agent_mode}`);
         } catch (reason) {
             const diagnostics = reason instanceof Error
                 ? (reason as Error & { diagnostics?: AgentPlaygroundResponse["diagnostics"] }).diagnostics
@@ -211,14 +305,55 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
         }
     };
 
+    const run = async (
+        question: string,
+        attachments: ChatAttachmentInput[] = [],
+        documents: ChatDocumentAttachment[] = [],
+        evidenceOptions?: EvidenceMatrixOptions,
+        audio?: PreparedAudioInput[]
+    ) => {
+        if (executionMode === "live" && livePermission === "ask") {
+            return await new Promise<void>((resolve, reject) => {
+                pendingLiveDecisionRef.current = { resolve, reject };
+                setPendingLiveRun({ question, attachments, documents, evidenceOptions, audio });
+            });
+        }
+        await executeRun(question, attachments, documents, evidenceOptions, audio);
+    };
+
+    const approvePendingLiveRun = async () => {
+        const pending = pendingLiveRun;
+        if (!pending) return;
+        const decision = pendingLiveDecisionRef.current;
+        setPendingLiveRun(null);
+        pendingLiveDecisionRef.current = null;
+        await executeRun(
+            pending.question,
+            pending.attachments,
+            pending.documents,
+            pending.evidenceOptions,
+            pending.audio,
+            "ALLOW THIS LIVE RUN"
+        );
+        decision?.resolve();
+    };
+
+    const cancelPendingLiveRun = () => {
+        const decision = pendingLiveDecisionRef.current;
+        pendingLiveDecisionRef.current = null;
+        setPendingLiveRun(null);
+        decision?.reject(new Error("Live Run was not approved. Your message and attachments were kept."));
+    };
+
     return (
         <Paper
             variant="outlined"
             sx={{
                 display: "flex",
                 flexDirection: "column",
-                minHeight: { xs: 560, md: "calc(100vh - 210px)" },
-                maxHeight: { md: "calc(100vh - 170px)" },
+                height: { xs: "auto", md: "100%" },
+                minHeight: { xs: 560, md: 0 },
+                maxHeight: { md: "100%" },
                 overflow: "hidden",
                 bgcolor: "background.default"
             }}
@@ -229,8 +364,8 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                         <ScienceOutlinedIcon color="primary" fontSize="small" />
                         <Typography fontWeight={700}>Playground</Typography>
                         <Chip
-                            label={mailMode === "live" ? "Live mail" : "Test mail"}
-                            color={mailMode === "live" ? "warning" : "success"}
+                            label={executionMode === "live" ? `Live · ${livePermission === "ask" ? "Ask" : "Full access"}` : "Test"}
+                            color={executionMode === "live" ? "warning" : "success"}
                             variant="outlined"
                             size="small"
                         />
@@ -239,7 +374,7 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                 </Box>
                 <Tooltip title="Clear only this test conversation">
                     <span>
-                        <Button size="small" startIcon={<RefreshIcon />} disabled={running || messages.length === 0} onClick={restart}>
+                        <Button size="small" startIcon={<RefreshIcon />} disabled={running || messages.length === 0} onClick={() => void restart()}>
                             Restart
                         </Button>
                     </span>
@@ -306,27 +441,75 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                         <Stack spacing={1}>
                             <Stack direction={{ xs: "column", sm: "row" }} alignItems={{ sm: "center" }} justifyContent="space-between" spacing={1}>
                                 <Box>
-                                    <Typography variant="subtitle2">Mail execution</Typography>
+                                    <Typography variant="subtitle2">Integration execution</Typography>
                                     <Typography variant="caption" color="text.secondary">
-                                        Test simulates sending; Live uses the configured mailbox and Agent mail policy.
+                                        Test simulates supported writes. Live can make real changes through configured Integrations.
                                     </Typography>
                                 </Box>
                                 <ToggleButtonGroup
                                     exclusive
                                     size="small"
-                                    value={mailMode}
+                                    value={executionMode}
                                     disabled={running}
-                                    onChange={(_event, value: "test" | "live" | null) => value && setMailMode(value)}
-                                    aria-label="Playground mail execution mode"
+                                    onChange={(_event, value: "test" | "live" | null) => value && setExecutionMode(value)}
+                                    aria-label="Playground Integration execution mode"
                                 >
                                     <ToggleButton value="test">Test</ToggleButton>
                                     <ToggleButton value="live" color="warning">Live</ToggleButton>
                                 </ToggleButtonGroup>
                             </Stack>
-                            {mailMode === "live" && (
-                                <Alert severity="warning">
-                                    Live mode performs real Mail Tool actions. Messages, recipients, CC and BCC are sent exactly as allowed by the Agent mail configuration.
+                            <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap alignItems="center">
+                                <Typography variant="caption" color="text.secondary">Message inputs:</Typography>
+                                {enabledMessageInputs.length
+                                    ? enabledMessageInputs.map(item => (
+                                        <Chip
+                                            key={item.id}
+                                            size="small"
+                                            color={item.available ? "default" : "warning"}
+                                            variant="outlined"
+                                            label={`${item.label}${item.available ? "" : ` · ${item.unavailableReason}`}`}
+                                        />
+                                    ))
+                                    : <Typography variant="caption" color="text.secondary">Text only</Typography>}
+                            </Stack>
+                            <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap alignItems="center">
+                                <Typography variant="caption" color="text.secondary">Integration capabilities:</Typography>
+                                {availableIntegrations.length
+                                    ? availableIntegrations.map(item => <Chip key={item.id} size="small" variant="outlined" label={`${item.label} · ${item.access}`} />)
+                                    : <Typography variant="caption" color="text.secondary">No Integration capability enabled</Typography>}
+                            </Stack>
+                            {executionMode === "test" && (
+                                <Alert severity="info">
+                                    Mail Send is simulated after normal validation. Other write Integrations remain blocked until they have a governed simulator; read tools run against their configured sources.
                                 </Alert>
+                            )}
+                            {executionMode === "live" && (
+                                <>
+                                    <Stack direction={{ xs: "column", sm: "row" }} alignItems={{ sm: "center" }} justifyContent="space-between" spacing={1}>
+                                        <Box>
+                                            <Typography variant="subtitle2">Live permission</Typography>
+                                            <Typography variant="caption" color="text.secondary">
+                                                Ask confirms every Run and allows one write. Full access allows multiple writes during this Playground Run.
+                                            </Typography>
+                                        </Box>
+                                        <ToggleButtonGroup
+                                            exclusive
+                                            size="small"
+                                            value={livePermission}
+                                            disabled={running}
+                                            onChange={(_event, value: "ask" | "full_access" | null) => value && setLivePermission(value)}
+                                            aria-label="Playground live permission"
+                                        >
+                                            <ToggleButton value="ask">Ask</ToggleButton>
+                                            <ToggleButton value="full_access" color="warning">Full access</ToggleButton>
+                                        </ToggleButtonGroup>
+                                    </Stack>
+                                    <Alert severity="warning">
+                                        {livePermission === "ask"
+                                            ? "Before each Run, InsightSphere asks for confirmation. The approved Run can perform at most one real write action."
+                                            : "This Run may perform multiple real write actions through configured Integrations without another prompt. Agent, Team, Tool and Guardrail policies still apply."}
+                                    </Alert>
+                                </>
                             )}
                         </Stack>
                     </Box>
@@ -346,13 +529,13 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                     </Tabs>
                     <Divider />
 
-                    {activeView === "chat" && <Box sx={{ flex: 1, overflowY: "auto", p: 2 }}>
+                    {activeView === "chat" && <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto", p: 2 }}>
                         {messages.length === 0 && (
                             <Stack alignItems="center" justifyContent="center" textAlign="center" minHeight={260} spacing={1} color="text.secondary">
                                 <ScienceOutlinedIcon sx={{ fontSize: 40, opacity: 0.55 }} />
                                 <Typography fontWeight={600} color="text.primary">Test before activation</Typography>
                                 <Typography variant="body2" maxWidth={420}>
-                                    Playground saves the private draft before each run and uses the real model, Knowledge, guardrail, quota and audit policies. Test mode simulates Mail Send; Live mode sends through the configured provider.
+                                    Playground saves the private draft before each Run and uses the real model, Knowledge, Integration, Guardrail, quota and audit policies. Test simulates supported writes; Live follows Ask or Full access permission.
                                 </Typography>
                             </Stack>
                         )}
@@ -387,7 +570,7 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                     </Box>}
 
                     {activeView === "trace" && (
-                        <Box sx={{ flex: 1, overflowY: "auto", p: 2 }}>
+                        <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto", p: 2 }}>
                             {!lastResult ? (
                                 <Stack alignItems="center" justifyContent="center" textAlign="center" minHeight={260} spacing={1} color="text.secondary">
                                     <ScienceOutlinedIcon sx={{ fontSize: 40, opacity: 0.55 }} />
@@ -437,6 +620,9 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                                                                 {step.details.iteration !== undefined && <Chip size="small" label={`Iteration ${step.details.iteration}`} />}
                                                                 {step.details.source && <Chip size="small" label={`Source ${step.details.source.split(":", 1)[0]}`} />}
                                                                 {step.details.risk_level && <Chip size="small" label={`Risk ${step.details.risk_level}`} />}
+                                                                {step.details.error_code && <Chip size="small" color="error" variant="outlined" label={step.details.error_code} />}
+                                                                {step.details.http_status !== undefined && step.details.http_status !== null && <Chip size="small" color="error" variant="outlined" label={`HTTP ${step.details.http_status}`} />}
+                                                                {step.details.correlation_ids && Object.entries(step.details.correlation_ids).map(([name, value]) => <Chip key={name} size="small" variant="outlined" label={`${name}: ${value}`} />)}
                                                                 {step.details.requested_tools?.map(tool => <Chip key={tool} size="small" variant="outlined" label={`Calls ${tool}`} />)}
                                                                 {step.details.argument_keys && step.details.argument_keys.length > 0 && <Chip size="small" variant="outlined" label={`Inputs: ${step.details.argument_keys.join(", ")}`} />}
                                                                 {step.details.token_usage && <Chip size="small" variant="outlined" label={`${step.details.token_usage.total_tokens} tokens`} />}
@@ -468,9 +654,18 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                                 </AccordionSummary>
                                 <AccordionDetails>
                                     <Stack spacing={1}>
-                                        <Typography variant="body2">Runtime: {lastResult.diagnostics.runtime} · Model: {lastResult.diagnostics.model} · Route: {lastResult.diagnostics.route_type}</Typography>
+                                        <Typography variant="body2">Agent mode: {lastResult.diagnostics.agent_mode} · Model: {lastResult.diagnostics.model} · Route: {lastResult.diagnostics.route_type}</Typography>
+                                        <Typography variant="body2">
+                                            Execution: {lastResult.diagnostics.execution_mode === "live" ? `Live · ${lastResult.diagnostics.live_permission === "ask" ? "Ask" : "Full access"}` : "Test"}
+                                        </Typography>
+                                        {usedIntegrations.length > 0 && (
+                                            <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+                                                <Typography variant="caption" color="text.secondary" alignSelf="center">Used in this Run:</Typography>
+                                                {usedIntegrations.map(value => <Chip key={value} size="small" color="info" variant="outlined" label={value} />)}
+                                            </Stack>
+                                        )}
                                         <Typography variant="caption" color="text.secondary">Run ID: {lastResult.diagnostics.run_id}</Typography>
-                                        {lastResult.diagnostics.legacy_boundary && <Alert severity="info">Legacy safe testing covers Prompt, model and Knowledge retrieval. External API execution remains disabled.</Alert>}
+                                        {lastResult.diagnostics.knowledge_boundary && <Alert severity="info">Knowledge Agent testing covers Prompt, model and Knowledge retrieval. Integrations are not available in this mode.</Alert>}
                                         {lastResult.diagnostics.tools.map((tool, index) => (
                                             <Stack key={`${tool.name}-${index}`} direction="row" justifyContent="space-between" spacing={1}>
                                                 <Typography variant="body2">{tool.name} · {tool.source}</Typography>
@@ -486,14 +681,16 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                     )}
 
                     <Divider />
-                    <Box p={1.5} bgcolor="background.paper">
+                    <Box p={1.5} bgcolor="background.paper" sx={{ flexShrink: 0 }}>
                         <QuestionInput
                             key={conversationId}
                             clearOnSend
                             placeholder="Ask the draft Agent…"
                             disabled={disabled || running}
+                            disabledReason={running ? "The Agent is processing the current question." : disabledReason}
                             onSend={run}
                             conversationId={conversationId}
+                            audioScope="playground"
                             agentId={agent._id}
                             documentsAvailable={documentsAvailable}
                             getAccessToken={() => getToken(instance)}
@@ -505,6 +702,29 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, onPrepar
                     </Box>
                 </>
             )}
+            <Dialog open={Boolean(pendingLiveRun)} onClose={cancelPendingLiveRun} maxWidth="sm" fullWidth>
+                <DialogTitle>Allow this Live Run?</DialogTitle>
+                <DialogContent dividers>
+                    <Stack spacing={2}>
+                        <Alert severity="warning">
+                            This Agent may perform one real write action through its configured Integrations. Read actions may also contact live systems.
+                        </Alert>
+                        <Box>
+                            <Typography variant="subtitle2">Enabled Integration capabilities</Typography>
+                            <Stack direction="row" spacing={0.75} flexWrap="wrap" useFlexGap mt={1}>
+                                {availableIntegrations.map(item => <Chip key={item.id} size="small" variant="outlined" label={`${item.label} · ${item.access}`} />)}
+                            </Stack>
+                        </Box>
+                        <Typography variant="body2" color="text.secondary">
+                            Agent, Team, Tool and Guardrail policies remain enforced. Tool arguments and outputs are not displayed in this confirmation.
+                        </Typography>
+                    </Stack>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={cancelPendingLiveRun}>Cancel</Button>
+                    <Button variant="contained" color="warning" onClick={() => void approvePendingLiveRun()}>Allow this Run</Button>
+                </DialogActions>
+            </Dialog>
         </Paper>
     );
 }

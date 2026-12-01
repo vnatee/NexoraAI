@@ -2,7 +2,7 @@
 
 InsightSphere can enforce one deployment-wide LLM route without coupling the
 product to a specific gateway vendor. The external route uses an
-OpenAI-compatible API and applies to Portal Chat, Ask, LangGraph Agents, Agent
+OpenAI-compatible API and applies to Portal Chat, Ask, Agentic Agents, Agent
 Invocation API, external channels, delegated Agents, and Vision-capable
 requests.
 

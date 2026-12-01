@@ -111,7 +111,10 @@ Validate the selected stack without starting it:
 
 Preflight also reports unsafe host conditions relevant to the portable stack,
 including the known pinned MongoDB/kernel conflict, low Docker-disk capacity,
-insufficient build memory, and an 8 GB all-in-one host without swap.
+insufficient build memory, and an 8 GB all-in-one host without swap. Memory
+validation uses **free** swap rather than installed swap: a swap file that is
+already full does not make an App build safe. Private Enterprise App builds
+require at least 4 GiB combined available RAM and free swap after Docling stops.
 
 ## Start
 
@@ -166,12 +169,20 @@ of rebuilding the complete infrastructure:
 ```
 
 The command stops bundled Ollama when the selected mode does not use it,
-temporarily stops Docling and the selected private model control plane to free
-build memory, and rebuilds only the App and Line Bridge. It then restores the
-heavy runtimes without rebuilding them and refreshes the TLS gateway when TLS
-is enabled. Every recreated service must pass its health check. If the new App
-does not become healthy, the launcher recreates App and Line Bridge from the
-previous image ID and reports the failed deployment.
+temporarily stops Docling, App, and Line Bridge to free build memory, builds
+the shared App image once, and recreates only App and Line Bridge from that
+image. In Private Enterprise mode GPUStack remains online; the launcher
+captures its container identity, start time, and restart count and fails the
+deployment check if they change. It then restores Docling without rebuilding it
+and refreshes the TLS gateway when TLS is enabled. Every recreated service must
+pass its health check. If the new App does not become healthy, the launcher
+recreates App and Line Bridge from the previous image ID and reports the failed
+deployment.
+
+Private Enterprise also gives the GPUStack container a lower OOM-kill score.
+This is a last-resort host-pressure guard, not a substitute for sufficient RAM
+and free swap. If preflight fails, increase capacity or free memory before
+deploying; do not repeatedly retry the build while model traffic is active.
 
 `./nexora up` and `./nexora infra up` remain initial-installation and topology
 reconciliation commands. Do not use them for a routine App-only update on a

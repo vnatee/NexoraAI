@@ -178,7 +178,7 @@ using the OpenAI-compatible multimodal message contract.
   or ambiguous compatibility error. The administrator's existing setting is
   preserved and remains editable.
 
-After saving/testing the model, select that LLM profile on a Legacy Agent and
+After saving/testing the model, select that LLM profile on a Knowledge Agent and
 enable **Image input** under **Agent Info → Message attachments**. Chat and Ask
 then accept user-attached images without a per-message Vision switch. The
 selected managed model receives those images directly and does not require

@@ -215,8 +215,10 @@ def _identity_user(settings: dict[str, Any], claims: dict[str, Any]) -> tuple[di
         {"provider": provider, "username_normalized": subject, "delete_at": None}
     )
     if identity:
-        user = users_collection.find_one({"_id": identity["user_id"], "delete_at": None, "active": True})
-        if not user:
+        user = users_collection.find_one({"_id": identity["user_id"], "delete_at": None})
+        if user and user.get("license_seat_status") == "pending":
+            raise OIDCAuthError("Your identity is verified, but an InsightSphere license has not been assigned", status_code=403)
+        if not user or user.get("active", True) is not True:
             raise OIDCAuthError("The application user is disabled or unavailable", status_code=403)
         return identity, user
     email = _allowed_email(settings, claims)
@@ -251,7 +253,8 @@ def _identity_user(settings: dict[str, Any], claims: dict[str, Any]) -> tuple[di
         "last_name": str(claims.get("family_name") or (" ".join(name[1:]) if len(name) > 1 else "")).strip(),
         "employee_id": "",
         "tel": "",
-        "active": True,
+        "active": False,
+        "license_seat_status": "pending",
         "is_sys_admin": False,
         "created_by_auth_provider": "oidc",
     }
@@ -278,7 +281,10 @@ def _identity_user(settings: dict[str, Any], claims: dict[str, Any]) -> tuple[di
         users_collection.delete_one({"_id": user_id})
         identities_collection.delete_one({"_id": identity["_id"]})
         raise
-    return identity, user
+    raise OIDCAuthError(
+        "Your identity is verified, but an InsightSphere license has not been assigned",
+        status_code=403,
+    )
 
 
 def _create_session(identity: dict[str, Any], user: dict[str, Any]) -> str:

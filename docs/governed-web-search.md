@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Governed Live Web Search lets a LangGraph Agent retrieve current public search
+Governed Live Web Search lets an Agentic Agent retrieve current public search
 results from administrator-approved domains. It complements permanent
 Knowledge (RAG); it does not replace or silently update Knowledge.
 
@@ -32,7 +32,7 @@ that have no managed connection ID. New configuration should use Integrations.
    connection.
 2. Select **Test** and confirm connectivity.
 3. If it was created in System scope, assign it to the target Team.
-4. Open the Team Agent editor and select **LangGraph (Tools / MCP)**.
+4. Open the Team Agent editor and select **Agentic Agent (Tools & Workflows)**.
 5. In **Built-in Tools → External Web Search**, enable the tool and select the
    Team's Web Search connection.
 6. Enter at least one **Allowed Web Domain**, separated by commas.
@@ -55,7 +55,7 @@ the Agent.
 The Agent receives a read-only `search_web` tool only when all conditions are
 met:
 
-- the Agent uses the LangGraph runtime;
+- the Agent uses Agentic mode;
 - Web Search is enabled for that Agent;
 - at least one allowed domain is saved; and
 - an enabled Web Search Integration belongs to the Agent Team (or the legacy

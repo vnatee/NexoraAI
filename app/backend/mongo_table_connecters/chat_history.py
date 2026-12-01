@@ -100,6 +100,10 @@ def save_retention_days(value: object, team_id: str | None = None) -> int:
             (str(value), retention_days(str(value)))
             for value in collection.distinct("team_id", {"team_id": {"$nin": [None, ""]}})
         )
+    from mongo_table_connecters.chat_audio_attachments import (
+        update_audio_retention_policy,
+    )
+
     for policy_team_id, policy_days in policies:
         query = {"team_id": policy_team_id} if policy_team_id else {"$or": [{"team_id": None}, {"team_id": ""}, {"team_id": {"$exists": False}}]}
         if policy_days == 0:
@@ -121,6 +125,7 @@ def save_retention_days(value: object, team_id: str | None = None) -> int:
                     }
                 ],
             )
+        update_audio_retention_policy(policy_days, policy_team_id)
     return days
 
 
@@ -144,6 +149,7 @@ def upsert_session(
     now = datetime.now(timezone.utc)
     days = retention_days(team_id)
     normalized_conversation_id = str(uuid.UUID(conversation_id or session_id))
+    expires_at = now + timedelta(days=days) if days else None
     collection.update_one(
         {"_id": session_id, "owner_id": owner_id},
         {
@@ -155,11 +161,20 @@ def upsert_session(
                 "answers": answers,
                 "timestamp": int(now.timestamp() * 1000),
                 "updated_at": now,
-                "expires_at": now + timedelta(days=days) if days else None,
+                "expires_at": expires_at,
             },
             "$setOnInsert": {"created_at": now},
         },
         upsert=True,
+    )
+    from mongo_table_connecters.chat_audio_attachments import (
+        update_conversation_audio_expiry,
+    )
+
+    update_conversation_audio_expiry(
+        owner_id=owner_id,
+        conversation_id=normalized_conversation_id,
+        expires_at=expires_at,
     )
 
 

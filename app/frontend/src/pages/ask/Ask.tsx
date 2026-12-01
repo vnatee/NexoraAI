@@ -13,6 +13,7 @@ import {
     ChatAttachmentInput,
     ChatDocumentAttachment,
     EvidenceMatrixOptions,
+    PreparedAudioInput,
     RetrievalMode,
     VectorFields,
     GPT4VInput,
@@ -24,7 +25,8 @@ import {
     getEffectiveAccess,
     User,
     getFixedPromptsApi,
-    getTemporaryCitationFilePath
+    getTemporaryCitationFilePath,
+    runEvidenceMatrixJobApi
 } from "../../api";
 import { Answer, AnswerError } from "../../components/Answer";
 import { QuestionInput } from "../../components/QuestionInput";
@@ -94,7 +96,7 @@ export function Component(): JSX.Element {
     const [showGPT4VOptions, setShowGPT4VOptions] = useState<boolean>(false);
     const [chatDocumentAttachmentsEnabled, setChatDocumentAttachmentsEnabled] = useState(false);
     const [lastDocumentAttachments, setLastDocumentAttachments] = useState<ChatDocumentAttachment[]>([]);
-    const [agentRuntimeMode, setAgentRuntimeMode] = useState<"legacy" | "langgraph" | "per_agent">("per_agent");
+    const [agentModePolicy, setAgentModePolicy] = useState<"knowledge" | "agentic" | "per_agent">("per_agent");
     const [llmProfiles, setLlmProfiles] = useState<LLMProfile[]>([]);
     const [showSemanticRankerOption, setShowSemanticRankerOption] = useState<boolean>(false);
     const [showQueryRewritingOption, setShowQueryRewritingOption] = useState<boolean>(false);
@@ -115,6 +117,7 @@ export function Component(): JSX.Element {
     const conversationIdRef = useRef<string>(crypto.randomUUID());
 
     const [isLoading, setIsLoading] = useState<boolean>(false);
+    const [evidenceJobProgress, setEvidenceJobProgress] = useState<{ stage: string; percent: number }>();
     const [error, setError] = useState<unknown>();
     const [answer, setAnswer] = useState<ChatAppResponse>();
     // For the Ask tab, this array will hold a maximum of one URL
@@ -163,14 +166,14 @@ export function Component(): JSX.Element {
     const [userData, setUserData] = useState<User | null>(null);
     const [sysPers, setSysPers] = useState<string[] | null>(null);
     const [fixedPrompts, setFixedPrompts] = useState<any>(null);
-    const usesLangGraph =
-        agentRuntimeMode === "langgraph" || (agentRuntimeMode === "per_agent" && selectedAgent?.config?.runtime === "langgraph");
+    const usesAgenticMode =
+        agentModePolicy === "agentic" || (agentModePolicy === "per_agent" && selectedAgent?.config?.agent_mode === "agentic");
     const selectedLlmProfileId = selectedAgent?.config?.llm_profile_id || "system";
     const selectedLlmProfile = llmProfiles.find(profile => profile.id === selectedLlmProfileId);
     const modelSupportsVision = selectedLlmProfile?.supportsVision ?? (selectedLlmProfileId === "system" && showGPT4VOptions);
     const imageInputEnabled = selectedAgent?.config?.image_input_enabled === true;
     const documentAttachmentsEnabled = selectedAgent?.config?.document_attachments_enabled !== false;
-    const visionAvailable = imageInputEnabled && modelSupportsVision && !usesLangGraph;
+    const visionAvailable = imageInputEnabled && modelSupportsVision && !usesAgenticMode;
     const documentsAvailable = documentAttachmentsEnabled && chatDocumentAttachmentsEnabled;
     const showAttachmentButton = imageInputEnabled || documentAttachmentsEnabled;
     const selectedLlmProfileLabel = selectedLlmProfile?.label ?? (selectedLlmProfileId === "system" ? "System default" : selectedLlmProfileId);
@@ -186,8 +189,8 @@ export function Component(): JSX.Element {
         ? `Agent ${selectedAgent?.agent_name ?? "selected"} references unavailable LLM profile ${selectedLlmProfileId}. Re-select its model in Agent Management.`
         : !modelSupportsVision
         ? `${selectedAgent?.agent_name ?? "The selected agent"} uses ${selectedLlmProfileLabel}, which is not marked as vision-capable. Select the tested Vision model in Agent Management.`
-        : usesLangGraph
-          ? "Vision attachments are not supported by the LangGraph runtime yet."
+        : usesAgenticMode
+          ? "Vision attachments are not supported by Agentic mode yet."
           : undefined;
     const attachmentDisabledReason = documentAttachmentsEnabled && !chatDocumentAttachmentsEnabled
         ? "Document attachment storage is not configured for this deployment."
@@ -198,7 +201,7 @@ export function Component(): JSX.Element {
         configApi().then(config => {
             setShowGPT4VOptions(config.showGPT4VOptions);
             setChatDocumentAttachmentsEnabled(config.chatDocumentAttachmentsEnabled);
-            setAgentRuntimeMode(config.agentRuntimeMode ?? "per_agent");
+            setAgentModePolicy(config.agentModePolicy ?? "per_agent");
             setLlmProfiles(config.llmProfiles ?? []);
             setUseSemanticRanker(config.showSemanticRankerOption);
             setShowSemanticRankerOption(config.showSemanticRankerOption);
@@ -232,7 +235,7 @@ export function Component(): JSX.Element {
                 setLlmProfiles(config.llmProfiles ?? []);
                 setShowGPT4VOptions(config.showGPT4VOptions);
                 setChatDocumentAttachmentsEnabled(config.chatDocumentAttachmentsEnabled);
-                setAgentRuntimeMode(config.agentRuntimeMode ?? "per_agent");
+                setAgentModePolicy(config.agentModePolicy ?? "per_agent");
             });
         };
         window.addEventListener("nexora:llm-profiles-changed", refreshCapabilities);
@@ -326,7 +329,8 @@ export function Component(): JSX.Element {
         question: string,
         attachments: ChatAttachmentInput[] = [],
         documents: ChatDocumentAttachment[] = [],
-        evidenceOptions?: EvidenceMatrixOptions
+        evidenceOptions?: EvidenceMatrixOptions,
+        audio?: PreparedAudioInput[]
     ) => {
         lastQuestionRef.current = question;
         setLastDocumentAttachments(documents);
@@ -370,6 +374,7 @@ export function Component(): JSX.Element {
                 ],
                 ...(attachments.length ? { attachments } : {}),
                 ...(documents.length ? { document_attachment_ids: documents.map(document => document.id) } : {}),
+                ...(audio?.length ? { audio_attachment_ids: audio.map(item => item.id) } : {}),
                 ...(evidenceOptions?.evidenceMatrix
                     ? {
                           evidence_matrix: true,
@@ -415,13 +420,18 @@ export function Component(): JSX.Element {
             request["agent_id"] = activeAgent ? activeAgent?._id : undefined;
             request["data_groups_id"] = uiPrefsPayload ? uiPrefsPayload.selectedDataGroupIds : null;
             request["selected_scopes"] = uiPrefsPayload ? uiPrefsPayload.selectedScopes : null;
-            const result = await askApi(request, token);
+            const result = evidenceOptions?.evidenceMatrix
+                ? await runEvidenceMatrixJobApi("ask", request, token, job =>
+                      setEvidenceJobProgress({ stage: job.stage, percent: job.progress_percent })
+                  )
+                : await askApi(request, token);
             setAnswer(result);
             setSpeechUrls([null]);
         } catch (e) {
             setError(e);
         } finally {
             setIsLoading(false);
+            setEvidenceJobProgress(undefined);
         }
     };
 
@@ -961,8 +971,8 @@ export function Component(): JSX.Element {
                         placeholder={t("gpt4vExamples.placeholder")}
                         disabled={isLoading}
                         initQuestion={question}
-                        onSend={(question, attachments, documents, evidenceOptions) =>
-                            makeApiRequest(question, attachments, documents, evidenceOptions)
+                        onSend={(question, attachments, documents, evidenceOptions, audio) =>
+                            makeApiRequest(question, attachments, documents, evidenceOptions, audio)
                         }
                         conversationId={conversationIdRef.current}
                         agentId={selectedAgent?._id}
@@ -977,7 +987,15 @@ export function Component(): JSX.Element {
                 </div>
             </div>
             <div className={styles.askBottomSection}>
-                {isLoading && <Spinner label={t("generatingAnswer")} />}
+                {isLoading && (
+                    <Spinner
+                        label={
+                            evidenceJobProgress
+                                ? `Evidence Matrix · ${evidenceJobProgress.stage} · ${evidenceJobProgress.percent}%`
+                                : t("generatingAnswer")
+                        }
+                    />
+                )}
                 {!lastQuestionRef.current && (
                     <div className={styles.askTopSection}>
                         {showLanguagePicker && <LanguagePicker onLanguageChange={newLang => i18n.changeLanguage(newLang)} />}

@@ -44,6 +44,22 @@ def test_audio_input_validates_declared_type_extension_and_signature():
         validate_audio_input("voice.exe", "application/octet-stream", b"MZ")
 
 
+@pytest.mark.parametrize("declared_type", ["audio/x-wav", "audio/vnd.wave", "application/octet-stream"])
+def test_audio_input_accepts_browser_wav_aliases_and_returns_canonical_type(declared_type):
+    assert validate_audio_input("voice.wav", declared_type, wav_bytes()) == (
+        "voice.wav",
+        "audio/wav",
+    )
+
+
+def test_audio_input_accepts_browser_mp4_video_alias_and_returns_audio_type():
+    mp4_bytes = b"\x00\x00\x00\x18ftypM4A " + b"\x00" * 16
+    assert validate_audio_input("voice.mp4", "video/mp4", mp4_bytes) == (
+        "voice.mp4",
+        "audio/mp4",
+    )
+
+
 @pytest.mark.asyncio
 async def test_transcription_uses_openai_compatible_contract_and_reports_usage(monkeypatch):
     captured = {}
@@ -73,6 +89,51 @@ async def test_transcription_uses_openai_compatible_contract_and_reports_usage(m
     assert result["text"] == "hello"
     assert result["audio_seconds"] == 1.25
     assert result["input_bytes"] == len(wav_bytes())
+
+
+@pytest.mark.asyncio
+async def test_transcription_measures_duration_and_uses_it_when_provider_omits_usage(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        "core.audio_service._probe_audio_duration", lambda _content, _extension: (12.5, "ffprobe")
+    )
+
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"text": "hello"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await transcribe_audio(
+            audio_profile(monkeypatch),
+            filename="voice.wav",
+            content_type="audio/wav",
+            content=wav_bytes(),
+            client=client,
+        )
+
+    assert result["measured_seconds"] == 12.5
+    assert result["billed_seconds"] == 12.5
+    assert result["duration_source"] == "ffprobe"
+    assert result["billing_duration_source"] == "measured_fallback"
+
+
+@pytest.mark.asyncio
+async def test_transcription_rejects_audio_longer_than_profile_limit(monkeypatch):
+    monkeypatch.setattr(
+        "core.audio_service._probe_audio_duration", lambda _content, _extension: (61, "ffprobe")
+    )
+    profile = audio_profile(monkeypatch, max_transcription_seconds=60)
+
+    with pytest.raises(AudioServiceError, match="60 seconds") as raised:
+        await transcribe_audio(
+            profile,
+            filename="voice.wav",
+            content_type="audio/wav",
+            content=wav_bytes(),
+        )
+
+    assert raised.value.error_code == "duration_limit_exceeded"
+    assert raised.value.measured_seconds == 61
 
 
 @pytest.mark.asyncio

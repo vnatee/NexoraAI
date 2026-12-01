@@ -1,4 +1,6 @@
 import logging
+import os
+import time
 import uuid
 from functools import wraps
 from typing import Any, Callable, TypeVar, cast
@@ -8,10 +10,32 @@ from quart import abort, current_app, jsonify, request
 from config import CONFIG_AUTH_CLIENT, CONFIG_SEARCH_CLIENT
 from core.authentication import AuthError
 from core.effective_access import resolve_effective_access
+from core.licensing import load_verification_keys
 from error import error_response
 from mongo_table_connecters.data_group import get_data_group_by_id
+from mongo_table_connecters.license_seats import has_named_seat
+from mongo_table_connecters.license_settings import get_license_status
 from mongo_table_connecters.teams import get_team_by_id
 from mongo_table_connecters.users import get_user_by_ad_email, get_user_by_id
+
+_LICENSE_ACCESS_CACHE: tuple[float, dict[str, Any]] | None = None
+
+
+def invalidate_license_access_cache() -> None:
+    """Clear the short-lived commercial-license cache after license changes."""
+
+    global _LICENSE_ACCESS_CACHE
+    _LICENSE_ACCESS_CACHE = None
+
+
+def _license_access_status(verification_directory: str) -> dict[str, Any]:
+    global _LICENSE_ACCESS_CACHE
+    now = time.monotonic()
+    if _LICENSE_ACCESS_CACHE and _LICENSE_ACCESS_CACHE[0] > now:
+        return _LICENSE_ACCESS_CACHE[1]
+    status = get_license_status(load_verification_keys(verification_directory))
+    _LICENSE_ACCESS_CACHE = (now + 5.0, status)
+    return status
 
 
 def _authentication_error_response(error: AuthError):
@@ -33,6 +57,26 @@ def _authentication_error_response(error: AuthError):
         message = "Authentication could not be completed. Please try again."
         code = "authentication_failed"
     return jsonify({"error": message, "code": code}), status_code
+
+
+def _named_seat_access_error(auth_claims: dict[str, Any]):
+    verification_directory = os.getenv("NEXORA_LICENSE_PUBLIC_KEY_DIR")
+    if not verification_directory:
+        return None
+    status = _license_access_status(verification_directory)
+    if status.get("source") != "license" or status.get("status") not in {"active", "grace"}:
+        return None
+    application_user_id = str(auth_claims.get("application_user_id") or "").strip()
+    if not application_user_id:
+        username = auth_claims.get("preferred_username") or auth_claims.get("email") or auth_claims.get("upn")
+        user = get_user_by_ad_email(str(username)) if username else None
+        application_user_id = str((user or {}).get("_id") or "")
+    if application_user_id and has_named_seat(application_user_id):
+        return None
+    return jsonify({
+        "error": "An InsightSphere Named User license has not been assigned to this account.",
+        "code": "named_user_seat_required",
+    }), 403
 
 
 def _content_access_claims(path: str, auth_claims: dict[str, Any]) -> dict[str, Any]:
@@ -116,6 +160,10 @@ def authenticated(route_fn: _C) -> _C:
             auth_claims = await auth_helper.get_auth_claims_if_enabled(request.headers)
         except AuthError as error:
             return _authentication_error_response(error)
+
+        seat_error = _named_seat_access_error(auth_claims)
+        if seat_error:
+            return seat_error
 
         return await route_fn(auth_claims, *args, **kwargs)
 

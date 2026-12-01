@@ -16,6 +16,16 @@ _ROUTE_NAME = re.compile(r"^[A-Za-z](?:[A-Za-z0-9_.:-]*[A-Za-z0-9])?$")
 _HUGGING_FACE_REPOSITORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
 _DEPLOY_CATEGORIES = {"llm", "embedding"}
 _MODEL_ACTIONS = {"restart", "scale", "stop"}
+_CONVERGING_INSTANCE_STATES = {
+    "analyzing",
+    "downloading",
+    "initializing",
+    "pending",
+    "scheduled",
+    "starting",
+}
+_STUCK_INSTANCE_SECONDS = 120
+_STALE_HEARTBEAT_SECONDS = 90
 
 
 def normalize_model_deploy_request(data: object) -> dict[str, Any]:
@@ -105,6 +115,19 @@ def _integer(value: object) -> int:
         return 0
 
 
+def _age_seconds(value: object, *, now: datetime | None = None) -> int | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    return max(0, round((current - parsed.astimezone(timezone.utc)).total_seconds()))
+
+
 def _worker_view(worker: dict[str, Any]) -> dict[str, Any]:
     status = worker.get("status") if isinstance(worker.get("status"), dict) else {}
     system_reserved = (
@@ -148,11 +171,18 @@ def _worker_view(worker: dict[str, Any]) -> dict[str, Any]:
             }
         )
     memory = status.get("memory") if isinstance(status.get("memory"), dict) else {}
+    heartbeat_time = worker.get("heartbeat_time") or worker.get("updated_at")
+    heartbeat_age = _age_seconds(heartbeat_time)
+    state_message = str(worker.get("state_message") or "").lower()
+    diagnostic = "heartbeat_lost" if "heartbeat lost" in state_message else None
     return {
         "id": worker.get("id"),
         "name": str(worker.get("name") or worker.get("hostname") or "Unnamed worker")[:160],
         "state": str(worker.get("state") or "unknown"),
-        "heartbeat_time": worker.get("heartbeat_time"),
+        "heartbeat_time": heartbeat_time,
+        "heartbeat_age_seconds": heartbeat_age,
+        "heartbeat_stale": heartbeat_age is not None and heartbeat_age > _STALE_HEARTBEAT_SECONDS,
+        "diagnostic": diagnostic,
         "worker_version": str(worker.get("worker_version") or "")[:80],
         "cpu_utilization_percent": float(
             (status.get("cpu") or {}).get("utilization_rate") or 0
@@ -173,6 +203,8 @@ def _model_view(model: dict[str, Any]) -> dict[str, Any]:
         "replicas": _integer(model.get("replicas")),
         "ready_replicas": _integer(model.get("ready_replicas")),
         "categories": [str(value)[:60] for value in (model.get("categories") or [])[:20]],
+        "placement_strategy": str(model.get("placement_strategy") or "")[:40],
+        "cluster_id": model.get("cluster_id"),
         "stale": model.get("stale") is True,
         "updated_at": model.get("updated_at"),
     }
@@ -194,12 +226,27 @@ def _instance_worker_ids(instance: dict[str, Any]) -> list[int]:
 def _instance_view(instance: dict[str, Any]) -> dict[str, Any]:
     claim = instance.get("computed_resource_claim")
     vram = claim.get("vram") if isinstance(claim, dict) and isinstance(claim.get("vram"), dict) else {}
+    state = str(instance.get("state") or "unknown")
+    updated_at = instance.get("updated_at")
+    state_age = _age_seconds(updated_at)
+    state_message = str(instance.get("state_message") or "").lower()
+    if "no suitable workers" in state_message:
+        diagnostic = "no_suitable_worker"
+    elif "cache is not synchronized" in state_message:
+        diagnostic = "model_instance_cache_unsynchronized"
+    else:
+        diagnostic = None
     return {
         "id": instance.get("id"),
         "name": str(instance.get("name") or "Unnamed instance")[:255],
         "model_id": instance.get("model_id"),
         "model_name": str(instance.get("model_name") or "")[:255],
-        "state": str(instance.get("state") or "unknown"),
+        "state": state,
+        "diagnostic": diagnostic,
+        "state_age_seconds": state_age,
+        "stuck": state.lower() in _CONVERGING_INSTANCE_STATES
+        and state_age is not None
+        and state_age >= _STUCK_INSTANCE_SECONDS,
         "worker_ids": _instance_worker_ids(instance),
         "gpu_indexes": [value for value in (instance.get("gpu_indexes") or []) if isinstance(value, int)][:64],
         "vram_claim_bytes": sum(_integer(value) for value in vram.values()),
@@ -263,6 +310,61 @@ def normalize_inventory(
         for item in _items(clusters_payload or {"items": []})
     ]
     gpus = [gpu for worker in workers for gpu in worker["gpus"]]
+    ready_worker_ids = {
+        worker["id"]
+        for worker in workers
+        if worker["state"].lower() == "ready" and not worker["heartbeat_stale"]
+    }
+    for model in models:
+        model_instances = [
+            instance
+            for instance in instances
+            if instance.get("model_id") == model.get("id")
+            or (
+                instance.get("model_name")
+                and instance.get("model_name") == model.get("name")
+            )
+        ]
+        running = [
+            instance
+            for instance in model_instances
+            if instance["state"].lower() == "running"
+        ]
+        distribution: dict[int, int] = {}
+        for instance in running:
+            for worker_id in instance["worker_ids"]:
+                distribution[worker_id] = distribution.get(worker_id, 0) + 1
+        serving_worker_ids = sorted(
+            worker_id for worker_id in distribution if worker_id in ready_worker_ids
+        )
+        desired = model["replicas"]
+        observed_ready = len(running)
+        reported_ready = model["ready_replicas"]
+        ready = max(reported_ready, observed_ready)
+        model["reported_ready_replicas"] = reported_ready
+        model["ready_replicas"] = ready
+        stuck = sum(instance["stuck"] for instance in model_instances)
+        if desired == 0:
+            operational_state = "stopped"
+        elif ready == 0:
+            operational_state = "unavailable"
+        elif ready < desired or stuck:
+            operational_state = "degraded"
+        else:
+            operational_state = "ready"
+        model.update(
+            {
+                "operational_state": operational_state,
+                "ready_workers": len(serving_worker_ids),
+                "worker_ids": serving_worker_ids,
+                "replica_distribution": [
+                    {"worker_id": worker_id, "instances": distribution[worker_id]}
+                    for worker_id in sorted(distribution)
+                ],
+                "stuck_instances": stuck,
+                "multi_worker_ready": len(serving_worker_ids) >= 2,
+            }
+        )
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "summary": {
@@ -288,6 +390,12 @@ def normalize_inventory(
                 for model in models
             ),
             "running_instances": sum(instance["state"].lower() == "running" for instance in instances),
+            "stuck_instances": sum(instance["stuck"] for instance in instances),
+            "degraded_models": sum(
+                model["operational_state"] in {"degraded", "unavailable"}
+                for model in models
+            ),
+            "multi_worker_models": sum(model["multi_worker_ready"] for model in models),
             "clusters": len(clusters),
             "ready_clusters": sum(
                 cluster["state"].lower() == "ready" for cluster in clusters
@@ -348,6 +456,141 @@ class GPUStackControlPlaneClient:
             )
             return normalize_inventory(*payloads)
 
+    @staticmethod
+    def _probe_error_code(error: Exception) -> str:
+        if isinstance(error, httpx.TimeoutException):
+            return "timeout"
+        if isinstance(error, httpx.ConnectError):
+            return "connection_failed"
+        if isinstance(error, httpx.HTTPStatusError):
+            status = error.response.status_code
+            if status == 503:
+                try:
+                    payload = error.response.json()
+                except ValueError:
+                    payload = {}
+                message = str(payload.get("message") or "").lower() if isinstance(payload, dict) else ""
+                if "cache is not synchronized" in message:
+                    return "model_instance_cache_unsynchronized"
+                return "service_unavailable"
+            if status == 404:
+                return "model_route_not_found"
+            if status in {401, 403}:
+                return "unauthorized"
+            return f"http_{status}"
+        return "probe_failed"
+
+    async def readiness(self) -> dict[str, Any]:
+        """Run bounded, content-free inference probes against serving models."""
+
+        async with httpx.AsyncClient(
+            base_url=self.base_url,
+            headers=self.headers,
+            timeout=self.timeout_seconds,
+            follow_redirects=False,
+        ) as client:
+            payloads = await asyncio.gather(
+                self._all(client, "/v2/workers"),
+                self._all(client, "/v2/models"),
+                self._all(client, "/v2/model-instances"),
+                self._all(
+                    client,
+                    "/v2/clusters",
+                    extra_params={"gpu_instance_enabled": "false"},
+                ),
+            )
+            inventory = normalize_inventory(*payloads)
+            semaphore = asyncio.Semaphore(4)
+
+            async def probe(model: dict[str, Any]) -> dict[str, Any]:
+                started = time.perf_counter()
+                categories = {str(value).lower() for value in model.get("categories") or []}
+                if model.get("operational_state") == "stopped" and int(model.get("replicas") or 0) == 0:
+                    return {
+                        "model_id": model.get("id"),
+                        "model": model.get("name"),
+                        "status": "skipped",
+                        "error_code": "intentionally_stopped",
+                        "latency_ms": 0,
+                    }
+                if model.get("operational_state") not in {"ready", "degraded"}:
+                    return {
+                        "model_id": model.get("id"),
+                        "model": model.get("name"),
+                        "status": "unavailable",
+                        "error_code": "no_running_replica",
+                        "latency_ms": 0,
+                    }
+                if "embedding" not in categories and "llm" not in categories:
+                    return {
+                        "model_id": model.get("id"),
+                        "model": model.get("name"),
+                        "status": "skipped",
+                        "error_code": "unsupported_probe_category",
+                        "latency_ms": 0,
+                    }
+                try:
+                    async with semaphore:
+                        if "embedding" in categories:
+                            response = await client.post(
+                                "/v1/embeddings",
+                                json={
+                                    "model": model.get("name"),
+                                    "input": ["InsightSphere readiness probe"],
+                                },
+                            )
+                        else:
+                            response = await client.post(
+                                "/v1/chat/completions",
+                                json={
+                                    "model": model.get("name"),
+                                    "messages": [
+                                        {"role": "user", "content": "Reply OK"}
+                                    ],
+                                    "temperature": 0,
+                                    "max_tokens": 1,
+                                    "stream": False,
+                                },
+                            )
+                        response.raise_for_status()
+                    return {
+                        "model_id": model.get("id"),
+                        "model": model.get("name"),
+                        "status": "ready",
+                        "error_code": None,
+                        "latency_ms": round((time.perf_counter() - started) * 1_000),
+                    }
+                except Exception as error:
+                    return {
+                        "model_id": model.get("id"),
+                        "model": model.get("name"),
+                        "status": "unavailable",
+                        "error_code": self._probe_error_code(error),
+                        "latency_ms": round((time.perf_counter() - started) * 1_000),
+                    }
+
+            probes = await asyncio.gather(*(probe(model) for model in inventory["models"][:50]))
+        checked = [item for item in probes if item["status"] != "skipped"]
+        ready = sum(item["status"] == "ready" for item in checked)
+        if not checked or ready == 0:
+            status = "unavailable"
+        elif ready < len(checked) or inventory["summary"]["stuck_instances"]:
+            status = "degraded"
+        else:
+            status = "ready"
+        return {
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "status": status,
+            "summary": {
+                "models_checked": len(checked),
+                "models_ready": ready,
+                "stuck_instances": inventory["summary"]["stuck_instances"],
+                "ready_workers": inventory["summary"]["ready_workers"],
+                "workers": inventory["summary"]["workers"],
+            },
+            "models": probes,
+        }
+
     async def deploy_model(self, deployment: dict[str, Any]) -> dict[str, Any]:
         async with httpx.AsyncClient(
             base_url=self.base_url,
@@ -381,6 +624,15 @@ class GPUStackControlPlaneClient:
             "source": source,
             "replicas": replicas,
         }
+        for field in (
+            "backend",
+            "categories",
+            "cluster_id",
+            "enable_model_route",
+            "placement_strategy",
+        ):
+            if model.get(field) is not None:
+                payload[field] = model[field]
         source_fields = {
             "huggingface": ("huggingface_repo_id", "huggingface_filename"),
             "model_scope": ("model_scope_model_id", "model_scope_file_path"),

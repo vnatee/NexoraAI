@@ -57,6 +57,90 @@ logs, credentials, attachments, or repetitive conversational text.
 
 ## Product background and fixed decisions
 
+### Named User and product-feature licensing decision (2026-12-01)
+
+Commercial licensing will count one seat per canonical application user, not
+per authentication identity. The first bootstrap System Administrator is the
+single transferable, audited exemption; all other human users count. Federated
+JIT users remain Pending until a seat is assigned. Runtime entitlements are
+independent: Built-in providers, Enterprise AI Gateway, and Private AI/GPUStack.
+GPUStack does not require MuleSoft when published through the Built-in
+OpenAI-compatible provider path.
+
+The current slice adds a MongoDB-backed bounded seat-slot store with one
+transferable bootstrap exemption, session revocation, deletion cleanup,
+startup/import reconciliation, and renewal-capacity protection. OIDC/SAML JIT
+users remain inactive and Pending until an Administrator assigns a seat. The
+License page manages seats and shows friendly canonical features. Built-in,
+Enterprise Gateway, and Private AI choices are independently hidden and
+enforced at their administration and inference boundaries; direct GPUStack is
+an explicit Built-in OpenAI-compatible vendor and requires Private AI but not
+Enterprise Gateway. Commercial license state is cached for five seconds per
+App process and explicitly invalidated on import; seat ownership remains a
+direct indexed read so revocation takes effect immediately.
+
+Focused licensing, authentication, provider, app-config, and management tests
+pass (`172 passed`); the complete service-free regression passes (`1429
+passed`, `1 deselected`); TypeScript validation and the production build pass. The
+remaining commercial work is a full Entra/LDAP directory picker, enforcement
+for canonical features beyond the three runtime choices, broader regression
+and live Portal acceptance. The vendor License Generator UI/CLI is deliberately
+later, but must consume this registry and collect feature choices, validity
+dates, and Named User capacity.
+
+The development runtime was rebuilt with the final licensing slice. App, Line
+Bridge, Docling, GPUStack, MongoDB, MinIO, Qdrant, and Integration Controller
+are healthy; liveness returns `alive` and readiness returns `ready`. A local
+25-Named-User/full-feature test license was issued for development Installation
+ID `d34a5c74-4dff-495c-81db-0153962708f6` and cryptographically verified, but
+was deliberately not imported so the Product Owner can accept the Portal
+workflow. The private signing key, raw NX1 license, and public development key
+are excluded from Git. This license is installation-bound and must not be used
+on Azure.
+
+Azure deployment requires a coordinated data backup before App startup because
+`migrate_agent_mode_contract()` intentionally rewrites persisted
+`legacy`/`langgraph` values to `knowledge`/`agentic` and removes the old
+`runtime` fields from Agents, Catalog versions, and Usage metadata. Other new
+stores and indexes are additive. Use `./nexora deploy app`; no standalone
+database migration command is required. A rollback to code predating Agent
+Modes requires restoring the coordinated database backup as well. The concise
+operator procedure is in
+`docs/insightsphere-azure-vm-feature-update-runbook.md`.
+
+### Current Agent Mode contract (2026-11-29)
+
+The product contract is now **Knowledge Agent** versus **Agentic Agent**. New
+code, APIs, Portal forms, Catalog requirements, Usage metadata, and deployment
+configuration use `agent_mode=knowledge|agentic` and
+`AGENT_MODE_POLICY=per_agent|knowledge|agentic`. The former product runtime
+field/value names and environment variable are intentionally unsupported; do
+not restore request-time aliases.
+
+Knowledge Agents are RAG/citation-only. The backend forces Knowledge search to
+Always, disables every integration/tool family, clears tool IDs/allowlists in
+the saved Agent config, and does not execute the former prompt-injected REST,
+database, or chart paths. Agentic Agents use the existing LangGraph-based
+implementation internally and are the only Agents that can use integrations,
+MCP, Web Search, mail, charts, or sub-agents. Agent Invocation API remains
+Agentic-only.
+
+Startup runs an idempotent MongoDB schema migration for Agents, Catalog
+snapshots/requirements, and Usage metadata. Old search-only values map to
+Knowledge, old tool-runtime values map to Agentic, missing Agent/Catalog values
+default to Knowledge, and unknown values fail before partial conversion. See
+`docs/agent-modes.md`. Older sections below are historical records and may use
+the former terminology; this section supersedes them for current work.
+
+Validation for this migration: focused Agent Mode/schema/catalog/invocation/
+revision/Playground/attachment/config tests pass (`155 passed`); Agentic
+runtime and chart-tool regression passes (`38 passed`); TypeScript compilation,
+the memory-safe production frontend build, Python compilation, focused Ruff,
+and DOCX package checks pass. The broad service-free suite excluding the large
+snapshot-based `tests/test_app.py` module reaches `1188 passed`, `1 deselected`,
+and the same `7 failed` paused Knowledge metadata/search-field expectations
+documented earlier; none exercises Agent Mode behavior.
+
 NexoraAI began as an Azure-hosted Agentic Platform and Knowledge Management/RAG
 application using Azure AI Search, Azure Blob/Data Lake, Azure OpenAI,
 embeddings, Azure Document Intelligence, Entra ID, MongoDB/Cosmos-compatible
@@ -432,7 +516,7 @@ See `docs/embedding-profiles.md`.
   with Azure OpenAI deployments that reject null message content.
 - Admin Agent Audit page and audit query endpoint.
 
-See `docs/langgraph-agent-runtime.md`.
+See `docs/agent-modes.md` for the current product contract.
 
 ### AI guardrails — current working tree
 
@@ -1040,12 +1124,12 @@ query and at least ten ACL-filtered Knowledge results; LangGraph receives the
 same workflow contract and retains its permission-aware `search_knowledge`
 tool. Attached-only requests still suppress enterprise retrieval.
 
-This is intentionally the synchronous first slice: checklist input is bounded
-to 20 temporary chunks / 24,000 characters, the returned table is model-rendered
-Markdown rather than server-validated row JSON, and CSV/Excel export is not yet
-implemented. A later batch/job slice should extract stable requirement IDs,
-search/evaluate each row independently, persist progress, and expose validated
-JSON plus export without weakening document or Knowledge ACLs.
+This remains a synchronous slice: checklist input is bounded to 20 temporary
+chunks / 24,000 characters and the returned table is model-rendered Markdown.
+Valid eight-column tables now expose bounded CSV and server-validated XLSX
+export. A later batch/job slice should extract stable requirement IDs,
+search/evaluate each row independently, persist progress, and expose durable
+validated row JSON without weakening document or Knowledge ACLs.
 
 The shared Chat/Ask composer now accepts PDF, DOCX, PPTX, XLSX, TXT, CSV, and
 Markdown alongside the existing image types. Document selection remains local
@@ -1664,7 +1748,7 @@ See `docs/usage-quotas.md`.
   service-free backend suite passes (`896 passed, 1 deselected`), Ruff passes
   for the initial Python files, and the frontend production build passes.
 
-The next licensing slice is now implemented in audit mode. System Admins have a
+The offline license foundation gives System Admins a
 **System administration → License** page showing a stable MongoDB-backed
 Installation ID and safe status. They can start one 14-day Trial or import an
 `NX1` offline license. Imports verify an Ed25519 signature against a bounded,
@@ -1674,8 +1758,10 @@ encrypted, never returned to the Portal, and excluded from metadata-only
 365-day Trial/import audit events. `scripts/license_key_tool.py` generates
 vendor keypairs and signed license files but is excluded from the application
 image; the private signing key must remain outside this repository and customer
-deployments. Feature and capacity enforcement remains disabled pending an
-explicit audit-mode comparison slice. See `docs/licensing.md`.
+deployments. The newer Named User/runtime-entitlement slice described near the
+top of this handoff makes verified commercial licenses authoritative while
+leaving unlicensed and Trial installations non-blocking. See
+`docs/licensing.md`.
 - Focused license schema, signature, persistence, route, and issuer-tool tests
   pass (`33 passed`); the complete service-free backend suite passes (`909
   passed, 1 deselected`), Ruff passes for the focused licensing modules and
@@ -1776,7 +1862,8 @@ explicit audit-mode comparison slice. See `docs/licensing.md`.
 1. Add a production malware-scanner adapter and make its deployment policy
    explicit before accepting untrusted documents outside development.
 2. Continue the requirement-to-Knowledge-evidence matrix with long-document
-   batch evaluation, validated row JSON, progress/retry, and CSV/Excel export.
+   batch evaluation, durable validated row JSON, and progress/retry. CSV/XLSX
+   export for the current synchronous matrix is implemented.
    Then add per-model vision/OCR routing in both runtimes and speech
    improvements. See `docs/product-backlog.md`.
 
@@ -3078,8 +3165,13 @@ than presenting System as if it were a provider. Existing explicit System
 assignments remain readable for compatibility. The backend enforces the
 assignment instead of trusting a browser-supplied profile ID. Supported
 inputs are MP3, M4A/MP4, OGG, WAV, and WebM, limited to 25 MB and checked by
-declared type, extension, and file signature. The transcription is inserted
-into the editable message; it is not sent automatically. The backend also has
+declared type, extension, and file signature. Selecting a file does not start
+transcription or alter the editable prompt. Submit starts STT once and stores
+the encrypted transcript as a User + Conversation-scoped audio attachment.
+Subsequent turns send authorized attachment IDs; the backend resolves them and
+adds filename-bounded transcript context without exposing transcript content in
+the browser request. Up to ten audio files can be retained and independently
+selected for a turn. The backend also has
 an authenticated text-to-speech endpoint, but the response playback control is
 not yet exposed in the UI.
 
@@ -3093,9 +3185,9 @@ API now and LiteLLM can be introduced later without changing Agent config.
 Authentication supports private-network/no-auth, Bearer, custom API-key header,
 and encrypted client-ID/client-secret headers. A visible **Test** action opens
 a focused dialog where a System Admin selects an audio sample, sees progress,
-provider/model/latency status, and the returned transcript. Audio and transcript
-remain transient in this dialog and are not stored in Usage Analytics or the
-database.
+provider/model/latency and measured/billed duration status, and the returned
+transcript. Audio and transcript remain transient in this dialog. Safe usage
+metadata is stored for cost and operations without content.
 
 Direct Azure OpenAI audio deployments are supported as a separate API style.
 The profile stores a validated HTTPS Resource endpoint, Deployment names, and
@@ -3107,28 +3199,45 @@ profiles support the encrypted `api-key` header or an Entra Bearer token.
 
 Agent Playground now reuses the Chat composer and attachment contracts instead
 of maintaining a text-only input. Draft configuration is saved before the
-Playground opens. Managers can attach validated inline images for Legacy Vision
-Agents, private documents for Legacy or LangGraph Agents, and audio for managed
-transcription into editable text. Document files use the existing encrypted
+Playground opens. Managers can attach validated inline images for Vision-capable
+Knowledge Agents, private documents for Knowledge or Agentic Agents, and audio
+for managed transcription at submit time. Document files use the existing encrypted
 private object store, malware scan, extraction/polling, owner+conversation ACL,
 Agent document policy, and temporary retrieval index; image limits and Vision
 policy are also unchanged from Chat. Trace exposes only attachment counts, not
 filenames, image data, document excerpts, or transcript content. Audio upload
 remains available even when the browser cannot expose microphone recording.
 Agent configuration labels the file policy **Image and document attachments**;
-audio remains separate because its transient file is converted to editable
-text before the message is sent and is not retained as a message attachment.
+audio remains separate because the raw audio is transient while only its
+encrypted transcript and metadata are retained as a conversation attachment.
 The shared paperclip picker accepts supported image, document, and audio files;
 audio is routed to managed transcription while the microphone remains a
 separate action. Selecting audio for an Agent with Audio disabled returns a
 clear configuration message instead of greying out audio files in the browser
 picker.
-The composer also keeps a visible audio state: **Transcribing audio**,
-**Transcript added to message**, or **Failed**. Send and additional attachment
-selection are blocked while transcription is running, and a failed/disabled
-audio selection blocks Send until it is removed. This prevents an Agent from
-receiving only a filename or user instruction before the transcript has been
-inserted into the editable message.
+The microphone records a pending audio item and does not call STT when recording
+stops. While recording it changes to a red Stop control, then returns to the
+microphone and shows the pending recording in the composer. The meaning is
+decided at Submit: when the Chat input contains text, that text is the prompt
+and the recording is persisted as conversation audio content; when the Chat
+input is empty, the recording is transcribed without persistence and its exact
+transcript becomes the prompt. No implicit summarize/analyze instruction is
+added to microphone recordings. Tooltips describe the user action without
+exposing the STT provider or model. Paperclip audio remains conversation
+content, and the visible typed prompt determines what the Agent should do with
+that content.
+The composer keeps visible audio states: **Ready to send**, **Transcribing
+audio**, or **Failed**, and persisted files expose **Using/Use** selection plus
+their original filenames. Multiple audio files can be selected in one picker
+operation or added later. A failed STT call keeps only the failed draft for
+retry; successful transcripts remain in the conversation so downstream Agent
+failures do not charge for STT again. Chat and Playground display the prompt
+the user typed while the Agent receives that prompt plus the selected bounded
+audio transcripts as runtime context. Chat transcript expiry follows effective
+System/Team Chat History retention, is refreshed with conversation activity,
+and is cascaded on conversation deletion. Policy changes recalculate existing
+transcript expiry. Playground transcripts expire after 24 hours and Restart
+deletes them immediately.
 
 Audio Usage Analytics records only operation, profile/provider/model, route
 type/gateway adapter, managed
@@ -3151,3 +3260,470 @@ LINE/audio-channel handling, and audio attachments in conversation history.
 The follow-up fail-closed Agent default and attachment-label refinement passes
 the combined focused Audio and Chat attachment regression (`58 passed`),
 TypeScript checking, and the production frontend build.
+
+## 2026-11-30: GPUStack deployment hardening and multi-worker operations
+
+Private AI Infrastructure now exposes governed multi-worker operations without
+requiring the GPUStack console for routine diagnosis. Inventory reports worker
+heartbeat age/staleness, safe diagnostics, model operational state, Ready
+replicas, distinct serving workers, replica distribution, placement strategy,
+and model instances stuck in a converging state. **Check readiness** performs a
+fixed content-free inference call for every serving Chat or Embedding model and
+returns only readiness, latency, and bounded error codes. It does not retain or
+display model output. Manual replica changes preserve cluster, backend,
+categories, model-route, source, and `spread` placement fields.
+
+Embedding calls now retry transient connection, timeout, and 5xx failures up to
+three times with bounded backoff, then return a safe HTTP 503 without leaking an
+upstream body. The App-only deployment records GPUStack container identity,
+start time, and restart count and fails if the control plane changes. Its
+memory-safe flow stops Docling and the old App/Line Bridge, builds their shared
+image once, and restores services without rebuilding GPUStack. Preflight uses
+free swap rather than installed swap, and the GPUStack Compose service has a
+lower OOM-kill score as defense in depth.
+
+Focused control-plane, embedding, and runtime validation passes (`41 passed`),
+with preflight enforcement coverage bringing the runtime subset to `14
+passed`; focused Ruff and TypeScript checking pass. The first live App deploy rebuilt the frontend
+and restored App, Line Bridge, and Docling healthy, but the new guard correctly
+detected that the kernel had OOM-killed GPUStack's Envoy during the build and
+GPUStack restarted once. A later host-side production build could not complete
+because the 1 GiB swap file was already full; the control plane did not restart
+again and all stopped services were restored healthy. The new OOM score takes
+effect on the next intentional GPUStack recreation. Increase free
+swap/RAM before the next build on this host.
+`./nexora preflight` now fails with exit code 2 instead of printing a false
+success when host-capacity checks fail. App live and readiness endpoints return
+HTTP 200 after service restoration.
+
+Live readiness currently reports `unavailable`: zero of one registered workers
+is Ready, and both `qwen3-0.6b-demo` and `bge-m3` have no running replica. This
+is an external worker condition, not an App deployment failure. Multi-worker
+software support is implemented, but production acceptance remains open until
+two real workers pass spread placement, worker-loss failover, recovery, and
+rollback drills under representative load.
+
+After the `RobotGG-Linux` worker was powered on, live acceptance showed a fresh
+heartbeat, one Ready worker, `bge-m3` Running on its RTX 4080, no stuck
+instances, and a successful Embedding inference probe in 106 ms. The stopped
+`qwen3-0.6b-demo` route has zero requested replicas. Readiness now treats an
+intentional zero-replica model as Skipped rather than degrading the health of
+serving models; the focused control-plane suite passes (`23 passed`). This
+follow-up code is validated but awaits the next capacity-safe App image build
+because current free swap is zero.
+
+## 2026-11-30: Code stabilization and Evidence Matrix export
+
+The service-free regression baseline is clean: `1330 passed`, `1 deselected`,
+and zero failures. Stale Azure Search field-count expectations now verify the
+four implemented business-metadata fields by contract, legacy Ask/Chat
+snapshots reflect the current generic Knowledge prompt and `storageUrl`, and
+Cosmos conversation-deletion tests mock the attachment/audio cleanup boundary.
+Empty business metadata is no longer projected as `businessMetadata: []` into
+the search index. The frontend test artifact was restored from the deployed
+production image because this host still lacks safe build headroom.
+
+Evidence Matrix answers now retain a content-free workflow marker in response
+context and history. A valid eight-column matrix exposes CSV and real XLSX
+downloads with a visible requirement count. The browser exports only matrix
+rows; the authenticated XLSX endpoint accepts exactly the governed columns,
+limits exports to 1,000 rows and 10,000 characters per cell, removes illegal
+Excel control characters, neutralizes spreadsheet formulas, and never receives
+the Prompt, trace, or unrelated answer context. Invalid tables show a clear
+non-exportable state. Focused regression passes (`141 passed`), focused Ruff
+and TypeScript checking pass. Durable progress/retry and structured server-side
+evaluation were implemented in the follow-up slice below.
+
+After the development container was resized, live preflight passed with 15 GiB
+available RAM, 2 GiB free swap, and 678 GiB free disk. `./nexora deploy app`
+completed successfully using the App-only flow; the production frontend build
+passed and App, Line Bridge, Docling, and GPUStack are healthy. App liveness
+returns `alive`, dependency readiness returns `ready`, and the authenticated
+Evidence Matrix workbook route is present in the running image (an anonymous
+probe correctly returns HTTP 401). Browser acceptance of an authenticated CSV
+and XLSX download remains for the product owner.
+
+## 2026-11-30: Durable Evidence Matrix evaluation jobs
+
+Evidence Matrix requests from Chat and Ask now run through an encrypted,
+owner-scoped background job rather than relying on a single browser-held
+request. Jobs expose bounded stage/percentage progress, use a five-minute lease,
+recover queued or abandoned work after App restart, allow at most three
+attempts, retain only safe error codes/messages, and expire after 24 hours by
+default. Conversation deletion cascades to its jobs. Raw request context,
+identity claims, model output, and structured results are Fernet-encrypted at
+rest with the existing stable `APP_DATA_ENCRYPTION_KEY` contract.
+
+The backend validates the exact eight-column table and supported statuses,
+materializes governed rows in response context, and the frontend prefers these
+structured rows for CSV/XLSX export while retaining the legacy Markdown parser
+as a compatibility fallback. Chat and Ask display the current job stage and
+percentage.
+
+Validation: Evidence Matrix job/export and worker tests pass, Chat history
+cascade regression passes, TypeScript checking and the memory-safe production
+build pass, and the complete service-free regression is clean (`1338 passed`,
+`1 deselected`). Authenticated browser acceptance remains open.
+
+The product owner accepted the Evidence Matrix scope on 2026-11-30. Feature
+development is complete at this level and only browser Acceptance Test remains.
+Do not expand it automatically. Per-requirement batching, partial results,
+retrying only failed requirements, and a Legal-specific workflow are optional
+backlog items to resume only if the product owner requests them.
+
+## 2026-11-30: Auditable Usage and Estimated Cost ledger
+
+LLM usage is now persisted as a versioned model-call ledger with deterministic
+call IDs, configured and actual model identity, provider/profile/route, Agent
+mode, request workload, provider token totals, normalized cached/reasoning token
+semantics, and metering status. Cached input remains part of input tokens and
+reasoning remains part of output tokens, so neither subset is added twice.
+Each new call stores its effective Price Catalog result and unit-rate snapshot;
+historical estimates therefore do not silently change when a later price
+version is created.
+
+Usage Analytics separates Requests from Model calls and shows Usage coverage
+independently from Pricing coverage. Filters and grouped breakdowns cover Team,
+User, Agent, Knowledge/Agentic mode, Built-in/External Gateway route, Provider,
+Model, and LLM profile. Team cost is deliberately labelled estimated allocation
+instead of closed chargeback. Raw CSV provides the detailed ledger, Excel adds
+separate management sheets plus the ledger, and PDF provides a readable summary.
+Exports contain no prompt, response, transcript, tool output, or credentials.
+
+Focused usage/pricing/route validation passes (`39 passed`), focused Ruff,
+TypeScript checking, and the production frontend build pass. The earlier
+service-free regression was clean (`1343 passed`, `1 deselected`). Authenticated
+browser Acceptance Test remains open. MuleSoft/provider reconciliation, THB,
+budgets, closed periods, markup, and shared-cost allocation remain explicit
+backlog items rather than assumed financial policy.
+
+The App-only development deployment passed preflight and health checks. App,
+Line Bridge, Docling, and GPUStack are healthy; liveness reports `alive` and
+dependency readiness reports `ready`. The new Excel export route is present in
+the running image and correctly returns HTTP 401 without authentication.
+
+Usage Agent breakdowns now use a stable logical Agent identity. New revision
+usage stores the Active Agent ID through `logical_agent_id`; historical rows
+that predate this field fall back to normalized Agent name within the same Team.
+This merges Active/Private revision/Playground usage without mixing identically
+named Agents from different Teams; duplicate display labels across Teams gain a
+Team suffix for clarity. The Create/Edit API currently validates only
+that a name is non-empty; strict Team-level unique-name enforcement is not yet a
+database contract and must not be claimed as one. Focused logical-agent usage
+validation passes (`35 passed`).
+
+Usage breakdown rows now use responsive fixed grid columns and tabular numerals
+for label, request count, token/cost value, and coverage status. Values no longer
+shift horizontally when their digit length changes. TypeScript and the
+memory-safe production build pass, and the App-only development deployment is
+healthy. Browser visual acceptance remains open.
+
+Usage Analytics now includes System Administrator-managed **Reports & alerts**.
+Policies support System or Team scope, daily/weekly/monthly schedules in an
+IANA timezone, scope-matched mail profiles, delivery-time recipient authorization,
+PDF/Excel attachments, monthly estimated-cost thresholds, Usage/Pricing
+coverage thresholds, minimum-call noise control, and cooldown. MongoDB leases
+and report/alert idempotency keys prevent duplicate scheduled delivery across
+App replicas. Manual **Run now** targets only the selected policy. Delivery
+history stores metadata and safe error classes without prompt, response,
+transcript, tool output, or credentials. Focused automation/analytics tests pass
+(`37 passed`), TypeScript checking and the memory-safe production build pass.
+The complete service-free regression is clean (`1354 passed`, `1 deselected`).
+The App-only dev deployment is healthy, liveness is `alive`, readiness is
+`ready`, and the unauthenticated automation route returns HTTP 401. Authenticated
+browser and real-mail acceptance remain open.
+
+Mail ownership is now explicit across `catalog`, `system`, and `team` scopes.
+System Administrators manage first-class shared **System Mail Profiles** under
+System administration for platform reports, alerts, and future System services.
+System profiles cannot appear in the Integration Catalog, be assigned to a
+Team, bind to an Agent, or act as a User's Personal account. Team reports accept
+only a shared profile owned by that Team, while System reports accept only a
+System profile. Deletion is blocked while an Agent binding or report/alert
+policy still refers to the profile. Existing records without `owner_scope`
+remain compatible: a non-empty Team ID derives `team`; an empty Team ID derives
+`catalog`. There is no silent migration of an unassigned Catalog profile into a
+System profile.
+
+Focused mail/catalog/automation/analytics validation passes (`67 passed`),
+focused Ruff, TypeScript checking, and the memory-safe production build pass.
+The complete service-free regression is clean (`1366 passed`, `1 deselected`).
+Authenticated browser creation, provider connection testing, and real report
+delivery remain open Acceptance Tests.
+
+The App-only development deployment passed health checks. App, Line Bridge,
+Docling, and GPUStack are healthy; liveness is `alive`, readiness is `ready`,
+and the unauthenticated System Mail route correctly returns HTTP 401.
+
+## 2026-11-30: Audio duration, failure, and report accounting
+
+Audio Profiles now have System Administrator-configurable maximum clip duration
+(10–3,600 seconds, default 600) and provider timeout (10–900 seconds, default
+120). The App runtime includes `ffprobe` and measures the validated temporary
+file in a bounded local process before STT. A measured clip over the profile
+limit is rejected before provider contact. The existing 25 MB file limit and
+ten-audio-files-per-conversation limit remain.
+
+Audio usage now separates server-measured, provider-reported, and billed
+duration with explicit sources. Billing prefers provider duration and otherwise
+uses measured duration. Successful and failed STT/TTS attempts are recorded
+with safe error class, latency, bytes, User, Team, Agent, model, route, and
+profile, without audio or transcript content. Duration coverage exposes missing
+measurements instead of treating provider duration as a server measurement.
+Usage Analytics shows measured minutes, failure rate, duration coverage, and
+cost; Audio CSV includes the detailed ledger. PDF summaries, Excel **Audio
+Usage**, email body, and scheduled reports include Audio accounting.
+
+Focused Audio/Analytics/Automation validation passes (`74 passed`), focused
+Ruff, Python compilation, TypeScript checking, and the memory-safe production
+build pass. The complete service-free regression is clean (`1372 passed`, `1
+deselected`). Browser acceptance with a real short file, duration-limit file,
+provider failure, CSV, and scheduled report remains open.
+
+The App-only development deployment passed health checks with the new runtime.
+App, Line Bridge, Docling, and GPUStack are healthy. Inside the running App
+container, `ffprobe` measured a generated 11-second WAV as `11.0` seconds and
+the Audio service rejected it against a 10-second profile limit with
+`duration_limit_exceeded`, before any provider request. The temporary test file
+was removed. Authenticated browser and real-provider Acceptance Tests remain
+open.
+
+## 2026-11-30: Complete scheduled usage and cost reports
+
+Scheduled report email now identifies its actual Daily, Weekly, or Monthly
+schedule and reports LLM requests, reported/unavailable calls,
+input/output/reasoning tokens, usage and pricing coverage, unpriced calls and
+tokens, document processing, audio success/failure/duration, and leading
+Team/User/Agent/mode/route/provider/model/profile breakdowns. Missing Price
+Catalog coverage is displayed as **Unpriced**, never as a zero-cost service.
+
+Excel now includes document and audio breakdown sheets plus separate model-call,
+audio, and document ledgers. PDF and the Dashboard use the same Unpriced
+semantics and include document/audio summaries. The policy editor keeps a
+custom name, but automatically changes an untouched generated default name when
+the schedule changes, preventing a newly created Daily policy from retaining a
+default Weekly name. Existing policy names and schedules are not silently
+changed.
+
+Focused Usage Analytics and automation validation passes (`39 passed`). The
+complete service-free regression passes (`1373 passed`, `1 deselected`),
+TypeScript validation and the memory-safe production build pass, and both DOCX
+manuals were rebuilt successfully. The unfiltered suite additionally exercised
+the workspace-dependent PDF data test: all product tests passed, while one PDF
+fixture produced pages with no extractable local-parser text; this is outside
+the service-free contract and unrelated to reporting.
+
+The App-only development deployment passed health checks; App, Line Bridge,
+Docling, and GPUStack are healthy, liveness is `alive`, and readiness is
+`ready`. A live-database, no-delivery smoke check generated the complete HTML,
+PDF, and Excel artifacts for the existing Daily policy. It confirmed 23 model
+calls, 18 reported and 5 unavailable calls, 20,866 tokens, 0 priced and 23
+unpriced calls, truthful **Unpriced** HTML, document/audio sections, a 25,115-
+byte PDF, and all 14 expected workbook sheets. No email was sent by this smoke
+check; use **Run now** for browser/mail acceptance.
+
+## 2026-11-30: Chargeback Phase 2
+
+Usage Analytics now includes a System Administrator-only **Chargeback** tab.
+It provides versioned policy for timezone, USD/THB display, shared monthly cost,
+allocation method, default markup, Team budget/markup overrides, and budget
+warning threshold. Open months show actual and linear month-end forecast by
+Team. Existing Reports & alerts policies can deliver Team forecast-budget
+alerts through authorized System or Team mail profiles.
+
+Pricing gaps are derived from observed provider/model/profile/route mappings
+and can prefill a new Price Catalog version. Historical model calls whose
+immutable snapshot is Unpriced can be priced in an open Chargeback when a later
+catalog version is effective for the call. The UI and Finance Data Quality
+sheet disclose the count. This request-local calculation never mutates raw
+usage; monthly close freezes it in the immutable Finance snapshot.
+
+Manual USD/THB rates are immutable, effective-dated, and source-referenced.
+Closing requires a completed month, 100% Usage and Pricing coverage, priced
+successful Audio usage, and an effective FX rate in THB mode. It stores policy,
+pricing outcome, allocation, markup, FX, data quality, revision, and SHA-256
+digest. Void requires exact confirmation and a reason, retains the prior
+snapshot, and allows a later revision. Finance Excel includes Summary, Team
+Chargeback, User Usage Allocation, Agent Usage Allocation, and Data Quality.
+Team chargeback is authoritative; User and Agent sheets intentionally show only
+supporting variable-cost allocations.
+
+Focused Chargeback, Usage Analytics, route, and automation validation passes
+(`53 passed`). Focused Ruff, TypeScript checking, and the production build pass.
+The complete service-free regression passes (`1387 passed`, `1 deselected`).
+Authenticated browser acceptance, real Finance policy values, forecast alert
+delivery, and closing/exporting a safe completed month remain open. Do not
+close a live period or save invented budget, markup, shared cost, or FX values
+as part of an automated smoke test.
+
+The App-only development deployment passed health checks without rebuilding
+GPUStack or enabling Ollama. App, Line Bridge, Docling, and GPUStack are
+healthy; liveness returns `alive`, readiness returns `ready`, and the
+unauthenticated Chargeback route correctly returns HTTP 401. A live-database,
+read-only smoke check for 2026-11 found two Teams, 58 model calls, 68.97% Usage
+coverage, 0% Pricing coverage, and 14 missing price mappings. No policy, budget,
+markup, FX rate, closed period, or raw usage record was changed. These current
+data-quality gaps correctly prevent period close until the Administrator
+resolves them.
+
+On 2026-11-30, the product owner reported browser acceptance after configuring
+the Price Catalog: calculated cost, Pricing coverage, USD/THB display, PDF and
+Excel exports, and emailed usage reports were tested successfully. This is
+product-owner Acceptance evidence; it was not independently replayed by Codex
+in that turn. Forecast-budget alert delivery and monthly close/void using a
+safe completed period remain separate Finance acceptance steps.
+
+## 2026-11-30: Agent Catalog controlled upgrade, approval, and rollback
+
+Installed Catalog Agents remain explicitly version-pinned. Authorized Team
+managers can now review a three-way diff across the installed Catalog baseline,
+the current Team Agent, and the latest Catalog version. The diff classifies
+Catalog changes, Team changes, conflicts, and preserved Team-local bindings.
+MCP connection/allowlist values, web-search connection, sub-agent references,
+and secret-like fields are redacted from browser responses; upgrade details are
+not returned to ordinary Team members.
+
+Preparing an upgrade creates a review-only private revision and clones all six
+native binding families. Conflict handling is explicit (`preserve_team` or
+`use_catalog`), while Team-local MCP, web search, sub-agent, and native binding
+state is always retained. Model and MCP compatibility are revalidated. Generic
+Edit, Publish, and Delete routes cannot bypass Catalog approval. A SHA-256
+fingerprint of the reviewed revision and bindings is checked again at approval,
+so unseen post-review changes fail closed.
+
+Approval requires a reason and typed confirmation. The preparer cannot approve
+their own request unless they are a System Administrator using the recorded
+override. Approval preserves the stable Active Agent ID, atomically promotes
+the revision with the existing binding rollback protection, and moves the
+pinned installation version. Reject removes only the upgrade revision.
+The latest applied upgrade retains an internal pre-upgrade Agent and binding
+snapshot without integration credentials. Typed rollback restores that Agent,
+the prior pinned version, and Team-local bindings; completed runs and Usage
+history remain unchanged. Expired review revisions stop blocking a later plan.
+
+Focused Catalog/revision/security validation passes (`71 passed`). Focused
+Ruff and Python compilation, TypeScript checking, and the production build
+pass. The complete service-free regression passes (`1396 passed`, `1
+deselected`). Browser acceptance still requires a real Catalog v1→v2 upgrade,
+Playground verification, separate-reviewer approval, and rollback. System-owned
+template editing/version publication approval, emergency revocation, audit
+query/export, and signed offline packages remain backlog work.
+
+The App-only development deployment passed without rebuilding GPUStack or
+enabling Ollama. App, Line Bridge, Docling, and GPUStack are healthy; liveness
+returns `alive`, readiness returns `ready`, and the unauthenticated upgrade-plan
+route returns HTTP 401. A read-only live database check found three Catalog
+items, six active installations, zero available upgrades, and zero upgrade
+requests. No Catalog version, Agent, installation, binding, or approval record
+was created by the smoke check. Browser acceptance therefore needs an
+authorized test Agent to publish as a newer Catalog version first.
+
+The Team Catalog detail now always shows **Version & rollout** for an installed
+Agent, including Installed/Latest version and explicit Up to date, Upgrade
+available, or Awaiting approval state. Review upgrade and Rollback remain
+visible but disabled with an explanation until their lifecycle prerequisites
+exist; the product no longer hides those controls and leave users guessing.
+
+After deployment, My Usage and scheduled automation exposed a MongoDB datetime
+compatibility defect: stored Price Catalog effective dates may decode as naive
+UTC while Usage request times are timezone-aware. `usage_pricing` now
+normalizes occurrence, effective-from, effective-to, and retirement dates to
+aware UTC before comparisons. A regression test covers naive MongoDB dates;
+focused Usage/Automation/Chargeback validation passes (`54 passed`). The
+App-only deployment is healthy, and a live read-only 90-day aggregation
+completed without TypeError for 153 requests, 165 model calls, and 76,522
+tokens. Liveness and readiness both return HTTP 200.
+
+## 2026-11-30: System branding and Agent icons
+
+System Administrators can manage the organization logo from **System
+administration > System branding**. A public read-only branding endpoint lets
+the sign-in page and application header use the logo before authentication;
+upload and reset remain System-Administrator-only. PNG, JPEG, and WebP uploads
+are limited to 2 MB, decoded by Pillow, stripped of metadata, resized, and
+re-encoded as PNG. Logo normalization also trims transparent outer padding
+before resizing, so artwork with a small visible mark inside a large transparent
+canvas displays closer to the established default-logo scale without stretching
+or changing its aspect ratio. Existing custom logos must be uploaded once more
+to receive this normalization. Audit records contain actor, event, hash, and
+size metadata, not the source upload.
+
+The attempted per-user color-theme slice was rejected during browser review
+because the product combines MUI, two Fluent UI generations, and legacy CSS;
+partial theming produced inconsistent navigation, highlights, and text
+contrast. All theme schema, profile UI, providers, CSS overrides, and theme
+tests were removed. The established UI styling remains unchanged. A future
+theme project must start from a complete design-token inventory and visual
+acceptance matrix rather than changing individual component colors. Focused
+branding/Agent icon/profile/Catalog/revision regression after the rollback
+passes (`46 passed`); Python compilation, TypeScript checking, the production
+build, and rebuilt Word manuals pass. The App-only rollback deployment is
+healthy without rebuilding GPUStack or enabling Ollama. One experimental
+`ui_preferences` field was removed from the development Users collection;
+no user identity, role, Team, or profile contact field was changed.
+
+Agent Info accepts a bounded Agent icon. The normalized icon is stored in the
+Agent config, appears in Agent Management, Chat selection, and Agent Catalog,
+and follows Catalog versions, upgrades, and rollback. Catalog diff responses
+reduce image changes to `Custom icon` or `Default icon` and never return image
+base64 in the change rows.
+
+Focused profile/branding/Catalog/revision validation passes (`46 passed`),
+Ruff on the new backend/test files, Python compilation, TypeScript checking,
+the production build, and rebuilt Word manuals pass. The complete service-free
+suite passes (`1412 passed`, `1 deselected`); the deselected PDF text-splitter
+data fixture is the previously documented environment-dependent check. The
+App-only development deployment passed without rebuilding GPUStack or enabling
+Ollama. App, Line Bridge, Docling, GPUStack, MongoDB, MinIO, and Qdrant are
+healthy; liveness is `alive`, readiness is `ready`, public branding returns the
+default state, and unauthenticated branding mutation returns HTTP 401. Browser
+acceptance remains required for the three workflows.
+
+The later transparent-logo-padding refinement adds one focused normalization
+test; the branding suite passes (`13 passed`), TypeScript checking and the
+production build pass, and the App-only development deployment is healthy with
+liveness `alive` and readiness `ready`.
+
+Agent revision publishing now keeps its optimistic concurrency lock compatible
+with Agents created before lifecycle fields were introduced. Such records are
+already treated as Active by the rest of the application, but the publish lock
+previously required an explicit `lifecycle_status: active` and incorrectly
+reported a stale-revision conflict even when `update_at` matched the revision
+baseline. The lock now accepts explicit Active or missing/null legacy status;
+the exact baseline timestamp and absence of another publish lock remain
+mandatory, so genuinely stale revisions still fail closed. Focused revision
+and Agent-management security validation passes (`46 passed`).
+
+Agent Catalog Governance now supports editing System-owned templates by
+publishing a new immutable version; existing versions are never overwritten.
+Unpublish remains reversible, Retire prevents new discovery/install/version/
+upgrade while leaving installed Team Agents running, and Archive hides an
+unused unpublished/retired entry only after a reason and exact typed
+confirmation. Archive fails closed when an active Team installation or pending
+upgrade exists and preserves version/audit history. Deleting an installed
+Team-local Agent now closes the installation record and cancels its pending
+upgrade state, preventing a stale Installed card. Focused Catalog, revision,
+and Agent-management validation passes (`80 passed`); Python compilation,
+focused Ruff, TypeScript checking, and the production frontend build pass.
+
+Playground Integration execution now separates **Test** from **Live** and shows
+Live **Ask** or **Full access** only when Live is selected. Test retains the
+existing governed Mail simulation and blocks other write Integrations until a
+simulator exists; read tools may still contact their configured sources. Live
+allows policy-bounded Mail, REST, Messaging, Business Document, and write-capable
+MCP tools. Ask requires an explicit confirmation for every Run and permits at
+most one real write; Full access permits multiple writes during that Run. Both
+remain subject to Agent/Team authorization, Integration bindings, Tool policy,
+and Guardrails. Restart or changing the Agent resets the UI to Test/Ask.
+
+The UI shows Integration capabilities enabled on the draft and categories
+actually used after each Run; enabled does not imply that a binding exists.
+Trace is authoritative. Trace and audit store mode, permission, safe Tool
+name/source category, risk, status, timing, and argument-key metadata without
+arguments, output, credentials, or prompts. Model text is no longer allowed to
+claim a write succeeded when the authoritative Tool result says it was blocked,
+failed, or simulated. True mid-Tool pause/resume approval is not implemented;
+Ask is accurately labelled and implemented as approval before each Live Run.
+Focused Playground/runtime/mail/security validation passes (`81 passed`),
+Python compilation, focused Ruff, TypeScript checking, and the production
+frontend build pass.

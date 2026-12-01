@@ -3,7 +3,10 @@ from copy import deepcopy
 import pytest
 
 from mongo_table_connecters import knowledge_metadata_profiles as profiles
-from prepdocslib.searchmanager import business_metadata_document, business_metadata_fields
+from prepdocslib.searchmanager import (
+    business_metadata_document,
+    business_metadata_fields,
+)
 from prepdocslib.textsplitter import SplitPage
 
 
@@ -125,3 +128,9 @@ def test_search_document_pins_profile_version_and_business_values():
         "businessMetadataText",
         "businessMetadata",
     }
+
+
+def test_empty_business_metadata_is_not_projected_to_search_document():
+    page = SplitPage(page_num=0, text="content", metadata={"business_metadata": {}})
+
+    assert business_metadata_document(page) == {}

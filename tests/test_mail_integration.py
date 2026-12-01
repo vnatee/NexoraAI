@@ -3,7 +3,7 @@ from cryptography.fernet import Fernet
 
 from agent_runtime.adapters.mail import (
     _mail_send_required_fields,
-    _playground_mail_mode,
+    _playground_execution_mode,
     _render_template,
     _template_variables,
     _validate_recipients,
@@ -62,7 +62,7 @@ def test_mail_binding_requires_a_capability():
         normalize_mail_binding({"agent_id": "agent", "email_id": "mail", "permissions": []})
 
 
-def test_playground_mail_mode_defaults_to_test_and_allows_explicit_live():
+def test_playground_execution_mode_defaults_to_test_and_allows_explicit_live():
     test_context = ToolRuntimeContext(
         agent_id="draft-1",
         auth_claims={"application_user_id": "user-1"},
@@ -71,15 +71,15 @@ def test_playground_mail_mode_defaults_to_test_and_allows_explicit_live():
     live_context = ToolRuntimeContext(
         agent_id="draft-1",
         auth_claims={"application_user_id": "user-1"},
-        metadata={"execution_context": "playground", "playground_mail_mode": "live"},
+        metadata={"execution_context": "playground", "playground_execution_mode": "live"},
     )
     runtime_context = ToolRuntimeContext(
         agent_id="agent-1", auth_claims={"application_user_id": "user-1"}
     )
 
-    assert _playground_mail_mode(test_context) == "test"
-    assert _playground_mail_mode(live_context) == "live"
-    assert _playground_mail_mode(runtime_context) is None
+    assert _playground_execution_mode(test_context) == "test"
+    assert _playground_execution_mode(live_context) == "live"
+    assert _playground_execution_mode(runtime_context) is None
 
 
 def test_mail_template_variables_are_rendered():
@@ -148,7 +148,7 @@ async def test_playground_test_mode_simulates_mail_and_live_mode_calls_provider(
                 auth_claims={"application_user_id": "user-1"},
                 metadata={
                     "execution_context": "playground",
-                    "playground_mail_mode": mode,
+                    "playground_execution_mode": mode,
                 },
             )
         )
@@ -256,6 +256,47 @@ def test_shared_mail_connection_remains_the_backward_compatible_default(monkeypa
         "secrets": {"password": "secret"},
     })
     assert value["account_mode"] == "shared"
+    assert value["owner_scope"] == "team"
+
+
+def test_unassigned_mail_remains_catalog_and_system_mail_is_explicit(monkeypatch):
+    monkeypatch.setenv("APP_DATA_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    common = {
+        "name": "Platform notifications",
+        "provider": "generic",
+        "email_address": "system@example.com",
+        "public_config": {
+            "receive_host": "imap.example.com",
+            "receive_port": 993,
+            "smtp_host": "smtp.example.com",
+            "smtp_port": 587,
+        },
+        "secrets": {"password": "secret"},
+    }
+
+    catalog = normalize_mail_connection(common)
+    system = normalize_mail_connection({**common, "owner_scope": "system"})
+
+    assert catalog["owner_scope"] == "catalog"
+    assert system["owner_scope"] == "system"
+    assert system["team_id"] == ""
+    assert serialize_mail_connection({"_id": "system-mail", **system})["owner_scope"] == "system"
+
+
+def test_system_mail_rejects_personal_account_mode():
+    with pytest.raises(ValueError, match="shared mailbox"):
+        normalize_mail_connection({
+            "owner_scope": "system",
+            "name": "Invalid personal System mail",
+            "provider": "generic",
+            "account_mode": "personal",
+            "public_config": {
+                "receive_host": "imap.example.com",
+                "receive_port": 993,
+                "smtp_host": "smtp.example.com",
+                "smtp_port": 587,
+            },
+        })
 
 
 def test_personal_mail_tools_resolve_only_the_signed_in_users_verified_account(monkeypatch):

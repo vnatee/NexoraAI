@@ -87,7 +87,7 @@ def datadog_operations_analyst_template(*, llm_profile_id: str = "system") -> di
             },
             "config": {
                 "llm_profile_id": llm_profile_id,
-                "runtime": "langgraph",
+                "agent_mode": "agentic",
                 "temperature": 0.1,
                 "min_search_score": 0.0,
                 "max_search_results": 12,
@@ -223,7 +223,7 @@ def hr_employee_services_advisor_template(*, llm_profile_id: str = "system") -> 
             },
             "config": {
                 "llm_profile_id": llm_profile_id,
-                "runtime": "langgraph",
+                "agent_mode": "agentic",
                 "temperature": 0.1,
                 "min_search_score": 0.0,
                 "max_search_results": 10,

@@ -15,20 +15,25 @@ import CloseIcon from "@mui/icons-material/Close";
 import DownloadIcon from "@mui/icons-material/Download";
 import PictureAsPdfIcon from "@mui/icons-material/PictureAsPdf";
 import GraphicEqIcon from "@mui/icons-material/GraphicEq";
+import GridOnIcon from "@mui/icons-material/GridOn";
 import { BarChart } from "@mui/x-charts/BarChart";
 import { Button } from "@fluentui/react-components";
 import { useMsal } from "@azure/msal-react";
 
-import { exportAudioUsageCsvApi, exportUsageAnalyticsCsvApi, getUsageAnalyticsApi, UsageAnalyticsParams } from "../../api/api";
+import { exportAudioUsageCsvApi, exportUsageAnalyticsCsvApi, exportUsageAnalyticsXlsxApi, getUsageAnalyticsApi, UsageAnalyticsParams } from "../../api/api";
 import { getToken } from "../../authConfig";
 import styles from "./Dashboard.module.css";
 import { UsagePricingPanel } from "./UsagePricingPanel";
+import { UsageAutomationPanel } from "./UsageAutomationPanel";
+import { UsageChargebackPanel } from "./UsageChargebackPanel";
+import { MissingPriceMapping } from "../../api/models";
 
 type Option = { value: string; label: string };
 type Breakdown = {
     key: string; label: string; requests: number; input_tokens: number;
     output_tokens: number; reasoning_tokens: number; total_tokens: number;
     estimated_cost_usd: number; pricing_coverage_percent: number;
+    usage_coverage_percent: number; model_calls: number;
 };
 type DocumentBreakdown = {
     key: string; label: string; documents: number; processed_pages: number;
@@ -37,7 +42,8 @@ type DocumentBreakdown = {
 type AudioBreakdown = {
     key: string; label: string; requests: number; transcription_seconds: number;
     speech_characters: number; latency_ms: number; estimated_cost_usd: number;
-    unpriced_requests: number;
+    unpriced_requests: number; successful_requests: number; failed_requests: number;
+    billed_transcription_seconds: number;
 };
 type AnalyticsData = {
     scope: string;
@@ -49,7 +55,12 @@ type AnalyticsData = {
         estimated_cost_usd: number; pricing_coverage_percent: number;
         priced_tokens: number; unpriced_tokens: number;
         priced_model_calls: number; unpriced_model_calls: number;
-        audio_requests: number; transcription_seconds: number; speech_characters: number;
+        model_calls: number; reported_model_calls: number; unavailable_model_calls: number;
+        usage_coverage_percent: number;
+        audio_requests: number; audio_successful_requests: number; audio_failed_requests: number;
+        audio_failure_rate_percent: number; transcription_requests: number;
+        duration_known_transcriptions: number; duration_coverage_percent: number;
+        transcription_seconds: number; billed_transcription_seconds: number; speech_characters: number;
         audio_input_bytes: number; audio_output_bytes: number; audio_latency_ms: number;
         audio_estimated_cost_usd: number; unpriced_audio_requests: number;
     };
@@ -99,18 +110,34 @@ function MetricCard({ icon, label, value, loading }: {
 }
 
 function BreakdownTable({ title, rows, cost = false }: { title: string; rows: Breakdown[]; cost?: boolean }) {
+    const chipSx = {
+        width: "100%",
+        fontVariantNumeric: "tabular-nums",
+        "& .MuiChip-label": { width: "100%", textAlign: "center" }
+    } as const;
     return (
         <Paper variant="outlined" sx={{ borderRadius: 3, overflow: "hidden" }}>
             <Typography sx={{ px: 2.5, py: 2, fontWeight: 800, borderBottom: "1px solid", borderColor: "divider" }}>{title}</Typography>
             {rows.length === 0 ? <Typography color="text.secondary" sx={{ p: 3 }}>No usage in this period.</Typography> : rows.slice(0, 10).map(row => (
-                <Stack key={row.key} direction="row" alignItems="center" spacing={2} sx={{ px: 2.5, py: 1.5, borderBottom: "1px solid", borderColor: "divider" }}>
-                    <Typography flex={1} noWrap title={row.label}>{row.label}</Typography>
-                    <Chip size="small" label={`${number.format(row.requests)} requests`} variant="outlined" />
-                    <Typography minWidth={110} textAlign="right" fontWeight={700}>
+                <Box key={row.key} sx={{
+                    display: "grid",
+                    gridTemplateColumns: { xs: "minmax(0, 1fr) 140px", sm: "minmax(140px, 1fr) 128px 112px 160px" },
+                    alignItems: "center",
+                    columnGap: 1.5,
+                    rowGap: 1,
+                    px: 2.5,
+                    py: 1.5,
+                    borderBottom: "1px solid",
+                    borderColor: "divider"
+                }}>
+                    <Typography noWrap title={row.label}>{row.label}</Typography>
+                    <Chip size="small" label={`${number.format(row.requests)} requests`} variant="outlined" sx={chipSx} />
+                    <Typography textAlign="right" fontWeight={700} sx={{ fontVariantNumeric: "tabular-nums" }}>
                         {cost ? `$${row.estimated_cost_usd.toFixed(4)}` : number.format(row.total_tokens)}
                     </Typography>
-                    {cost && <Chip size="small" color={row.pricing_coverage_percent === 100 ? "success" : "warning"} label={`${row.pricing_coverage_percent}% priced`} />}
-                </Stack>
+                    {!cost && <Chip size="small" color={row.usage_coverage_percent === 100 ? "success" : "warning"} label={`${row.usage_coverage_percent}% metered`} sx={chipSx} />}
+                    {cost && <Chip size="small" color={row.pricing_coverage_percent === 100 ? "success" : "warning"} label={`${row.pricing_coverage_percent}% priced`} sx={chipSx} />}
+                </Box>
             ))}
         </Paper>
     );
@@ -121,11 +148,11 @@ function DocumentBreakdownTable({ title, rows }: { title: string; rows: Document
         <Paper variant="outlined" sx={{ borderRadius: 3, overflow: "hidden" }}>
             <Typography sx={{ px: 2.5, py: 2, fontWeight: 800, borderBottom: "1px solid", borderColor: "divider" }}>{title}</Typography>
             {rows.length === 0 ? <Typography color="text.secondary" sx={{ p: 3 }}>No processing usage in this period.</Typography> : rows.slice(0, 10).map(row => (
-                <Stack key={row.key} direction="row" alignItems="center" spacing={2} sx={{ px: 2.5, py: 1.5, borderBottom: "1px solid", borderColor: "divider" }}>
-                    <Typography flex={1} noWrap title={row.label}>{row.label}</Typography>
-                    <Chip size="small" label={`${number.format(row.documents)} documents`} variant="outlined" />
-                    <Typography minWidth={90} textAlign="right" fontWeight={700}>{number.format(row.processed_pages)} pages</Typography>
-                </Stack>
+                <Box key={row.key} sx={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 150px 110px", alignItems: "center", gap: 1.5, px: 2.5, py: 1.5, borderBottom: "1px solid", borderColor: "divider" }}>
+                    <Typography noWrap title={row.label}>{row.label}</Typography>
+                    <Chip size="small" label={`${number.format(row.documents)} documents`} variant="outlined" sx={{ width: "100%", fontVariantNumeric: "tabular-nums" }} />
+                    <Typography textAlign="right" fontWeight={700} sx={{ fontVariantNumeric: "tabular-nums" }}>{number.format(row.processed_pages)} pages</Typography>
+                </Box>
             ))}
         </Paper>
     );
@@ -134,11 +161,12 @@ function DocumentBreakdownTable({ title, rows }: { title: string; rows: Document
 function AudioBreakdownTable({ title, rows }: { title: string; rows: AudioBreakdown[] }) {
     return <Paper variant="outlined" sx={{ borderRadius: 3, overflow: "hidden" }}>
         <Typography sx={{ px: 2.5, py: 2, fontWeight: 800, borderBottom: "1px solid", borderColor: "divider" }}>{title}</Typography>
-        {rows.length === 0 ? <Typography color="text.secondary" sx={{ p: 3 }}>No audio usage in this period.</Typography> : rows.slice(0, 10).map(row => <Stack key={row.key} direction="row" alignItems="center" spacing={2} sx={{ px: 2.5, py: 1.5, borderBottom: "1px solid", borderColor: "divider" }}>
-            <Typography flex={1} noWrap title={row.label}>{row.label}</Typography>
-            <Chip size="small" label={`${number.format(row.requests)} requests`} variant="outlined" />
-            <Typography minWidth={100} textAlign="right" fontWeight={700}>${row.estimated_cost_usd.toFixed(4)}</Typography>
-        </Stack>)}
+        {rows.length === 0 ? <Typography color="text.secondary" sx={{ p: 3 }}>No audio usage in this period.</Typography> : rows.slice(0, 10).map(row => <Box key={row.key} sx={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 128px 112px 112px", alignItems: "center", gap: 1.5, px: 2.5, py: 1.5, borderBottom: "1px solid", borderColor: "divider" }}>
+            <Typography noWrap title={row.label}>{row.label}</Typography>
+            <Chip size="small" label={`${number.format(row.requests)} requests`} variant="outlined" sx={{ width: "100%", fontVariantNumeric: "tabular-nums" }} />
+            <Typography textAlign="right" color={row.failed_requests ? "error.main" : "text.secondary"} sx={{ fontVariantNumeric: "tabular-nums" }}>{number.format(row.failed_requests)} failed</Typography>
+            <Typography textAlign="right" fontWeight={700} sx={{ fontVariantNumeric: "tabular-nums" }}>${row.estimated_cost_usd.toFixed(4)}</Typography>
+        </Box>)}
     </Paper>;
 }
 
@@ -151,7 +179,8 @@ export const Dashboard: React.FC<Props> = ({
     const [open, setOpen] = useState(false);
     const dialogOpen = controlledOpen ?? open;
     const closeDialog = () => controlledOpen === undefined ? setOpen(false) : onControlledClose?.();
-    const [tab, setTab] = useState<"tokens" | "cost" | "documents" | "audio" | "pricing">("tokens");
+    const [tab, setTab] = useState<"tokens" | "cost" | "documents" | "audio" | "pricing" | "chargeback" | "automation">("tokens");
+    const [pricePrefill, setPricePrefill] = useState<MissingPriceMapping | null>(null);
     const [scope, setScope] = useState<UsageAnalyticsParams["scope"]>(canViewSystem ? "system" : canViewTeam && teamId ? "team" : "personal");
     const [from, setFrom] = useState(dateValue(new Date(Date.now() - 29 * 86400000)));
     const [to, setTo] = useState(dateValue(new Date()));
@@ -163,6 +192,7 @@ export const Dashboard: React.FC<Props> = ({
     const [model, setModel] = useState("");
     const [profileId, setProfileId] = useState("");
     const [routeType, setRouteType] = useState("");
+    const [requestMode, setRequestMode] = useState("");
     const [fileType, setFileType] = useState("");
     const [documentScope, setDocumentScope] = useState("");
     const [data, setData] = useState<AnalyticsData | null>(null);
@@ -183,12 +213,13 @@ export const Dashboard: React.FC<Props> = ({
         model: model || undefined,
         profile_id: profileId || undefined,
         route_type: routeType || undefined,
+        agent_mode: requestMode || undefined,
         file_type: fileType || undefined,
         document_scope: documentScope || undefined
     });
 
     const load = async () => {
-        if (tab === "pricing") return;
+        if (tab === "pricing" || tab === "chargeback" || tab === "automation") return;
         const sequence = ++loadSequence.current;
         setLoading(true);
         setData(null);
@@ -219,7 +250,7 @@ export const Dashboard: React.FC<Props> = ({
         setData(null);
     }, [scope, canViewSystem, canViewTeam, teamId]);
 
-    useEffect(() => { if (dialogOpen) void load(); }, [dialogOpen, tab, scope, from, to, bucket, selectedTeamId, userId, agentId, provider, model, profileId, routeType, fileType, documentScope]);
+    useEffect(() => { if (dialogOpen) void load(); }, [dialogOpen, tab, scope, from, to, bucket, selectedTeamId, userId, agentId, provider, model, profileId, routeType, requestMode, fileType, documentScope]);
 
     useEffect(() => {
         if (!dialogOpen || !autoRefresh) return;
@@ -234,7 +265,12 @@ export const Dashboard: React.FC<Props> = ({
         total_tokens: 0, documents: 0, processed_pages: 0, processing_duration_ms: 0,
         estimated_cost_usd: 0, pricing_coverage_percent: 0, priced_tokens: 0,
         unpriced_tokens: 0, priced_model_calls: 0, unpriced_model_calls: 0,
-        audio_requests: 0, transcription_seconds: 0, speech_characters: 0,
+        model_calls: 0, reported_model_calls: 0, unavailable_model_calls: 0,
+        usage_coverage_percent: 0,
+        audio_requests: 0, audio_successful_requests: 0, audio_failed_requests: 0,
+        audio_failure_rate_percent: 0, transcription_requests: 0,
+        duration_known_transcriptions: 0, duration_coverage_percent: 0,
+        transcription_seconds: 0, billed_transcription_seconds: 0, speech_characters: 0,
         audio_input_bytes: 0, audio_output_bytes: 0, audio_latency_ms: 0,
         audio_estimated_cost_usd: 0, unpriced_audio_requests: 0
     };
@@ -249,6 +285,7 @@ export const Dashboard: React.FC<Props> = ({
     const hasElevatedAnalyticsAccess = canViewSystem || canViewTeam;
     const dashboardLabel = hasElevatedAnalyticsAccess ? "Usage Analytics" : "My Usage";
     const dialogTitle = scope === "personal" ? "My Usage" : "Usage Analytics";
+    const isManagementTab = tab === "pricing" || tab === "chargeback" || tab === "automation";
 
     const download = (blob: Blob, filename: string) => {
         const url = URL.createObjectURL(blob);
@@ -282,21 +319,45 @@ export const Dashboard: React.FC<Props> = ({
             pdf.text("Costs are estimates from the versioned Price Catalog, not provider invoices.", 14, 34);
             pdf.setFontSize(13); pdf.text("Summary", 14, 46);
             pdf.setFontSize(10);
-            pdf.text(`Requests: ${number.format(overview.requests)}`, 14, 54);
+            pdf.text(`Requests: ${number.format(overview.requests)} | Model calls: ${number.format(overview.model_calls)}`, 14, 54);
             pdf.text(`Total tokens: ${number.format(overview.total_tokens)}`, 14, 61);
-            pdf.text(`Estimated cost: $${overview.estimated_cost_usd.toFixed(6)}`, 14, 68);
-            pdf.text(`Pricing coverage: ${overview.pricing_coverage_percent}%`, 14, 75);
-            pdf.text(`Unpriced tokens: ${number.format(overview.unpriced_tokens)} (${number.format(overview.unpriced_model_calls)} calls)`, 14, 82);
-            pdf.text(`Audio: ${number.format(overview.audio_requests)} requests | $${overview.audio_estimated_cost_usd.toFixed(6)}`, 14, 89);
-            let y = 102;
-            pdf.setFontSize(13); pdf.text("Top models", 14, y); y += 8; pdf.setFontSize(9);
-            (data.breakdowns.models ?? []).slice(0, 12).forEach(row => {
-                pdf.text(`${row.label}: ${number.format(row.total_tokens)} tokens | $${row.estimated_cost_usd.toFixed(6)} | ${row.pricing_coverage_percent}% priced`, 14, y);
-                y += 6;
-            });
+            pdf.text(`Estimated cost: ${overview.model_calls > 0 && overview.priced_model_calls === 0 ? "Unpriced" : `$${overview.estimated_cost_usd.toFixed(6)}`}`, 14, 68);
+            pdf.text(`Usage coverage: ${overview.usage_coverage_percent}% | Pricing coverage: ${overview.pricing_coverage_percent}%`, 14, 75);
+            pdf.text(`Reported model calls: ${number.format(overview.reported_model_calls)} | Without usage: ${number.format(overview.unavailable_model_calls)}`, 14, 82);
+            pdf.text(`Unpriced tokens: ${number.format(overview.unpriced_tokens)} (${number.format(overview.unpriced_model_calls)} calls)`, 14, 89);
+            pdf.text(`Documents: ${number.format(overview.documents)} | Processed pages: ${number.format(overview.processed_pages)}`, 14, 96);
+            pdf.text(`Audio: ${number.format(overview.audio_requests)} requests | ${(overview.transcription_seconds / 60).toFixed(2)} measured minutes | ${overview.audio_failed_requests} failed`, 14, 103);
+            pdf.text(`Audio duration coverage: ${overview.duration_coverage_percent}% | Estimated audio cost: ${overview.audio_successful_requests > 0 && overview.unpriced_audio_requests >= overview.audio_successful_requests ? "Unpriced" : `$${overview.audio_estimated_cost_usd.toFixed(6)}`}`, 14, 110);
+            let y = 123;
+            const addSection = (title: string, rows: Breakdown[]) => {
+                if (y > 245) { pdf.addPage(); y = 18; }
+                pdf.setFontSize(13); pdf.text(title, 14, y); y += 8; pdf.setFontSize(9);
+                rows.slice(0, 8).forEach(row => {
+                    if (y > 280) { pdf.addPage(); y = 18; }
+                    pdf.text(`${row.label}: ${number.format(row.total_tokens)} tokens | $${row.estimated_cost_usd.toFixed(6)} | ${row.pricing_coverage_percent}% priced`, 14, y);
+                    y += 6;
+                });
+                y += 5;
+            };
+            addSection("Teams — estimated allocation", data.breakdowns.teams ?? []);
+            addSection("Agent modes", data.breakdowns.modes ?? []);
+            addSection("LLM routes", data.breakdowns.routes ?? []);
+            addSection("Models", data.breakdowns.models ?? []);
             pdf.save(`usage-cost-${from}-${to}.pdf`);
         } catch (reason) {
             setError(reason instanceof Error ? reason.message : "Unable to export PDF");
+        } finally { setExporting(false); }
+    };
+
+    const exportXlsx = async () => {
+        setExporting(true); setError("");
+        try {
+            const token = await getToken(client);
+            if (!token) throw new Error("Authentication is required");
+            const blob = await exportUsageAnalyticsXlsxApi(token, analyticsParams());
+            download(blob, `usage-cost-${from}-${to}.xlsx`);
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : "Unable to export Excel report");
         } finally { setExporting(false); }
     };
 
@@ -334,11 +395,12 @@ export const Dashboard: React.FC<Props> = ({
                             >
                                 Auto refresh: {autoRefresh ? "On (30s)" : "Off"}
                             </MuiButton>
-                            {tab !== "pricing" && <MuiButton variant="outlined" startIcon={<DownloadIcon />} onClick={() => void exportCsv()} disabled={loading || exporting}>Raw CSV</MuiButton>}
-                            {tab !== "pricing" && <MuiButton variant="outlined" startIcon={<PictureAsPdfIcon />} onClick={() => void exportPdf()} disabled={loading || exporting || !data}>PDF report</MuiButton>}
-                            <MuiButton variant="outlined" startIcon={<RefreshIcon />} onClick={() => void load()} disabled={loading}>
+                            {!isManagementTab && <MuiButton variant="outlined" startIcon={<DownloadIcon />} onClick={() => void exportCsv()} disabled={loading || exporting}>Raw CSV</MuiButton>}
+                            {(tab === "tokens" || tab === "cost") && <MuiButton variant="outlined" startIcon={<GridOnIcon />} onClick={() => void exportXlsx()} disabled={loading || exporting}>Excel report</MuiButton>}
+                            {!isManagementTab && <MuiButton variant="outlined" startIcon={<PictureAsPdfIcon />} onClick={() => void exportPdf()} disabled={loading || exporting || !data}>PDF report</MuiButton>}
+                            {!isManagementTab && <MuiButton variant="outlined" startIcon={<RefreshIcon />} onClick={() => void load()} disabled={loading}>
                                 Refresh
-                            </MuiButton>
+                            </MuiButton>}
                             <MuiButton startIcon={<CloseIcon />} onClick={closeDialog}>
                                 Close
                             </MuiButton>
@@ -347,7 +409,7 @@ export const Dashboard: React.FC<Props> = ({
                 </DialogTitle>
                 <DialogContent sx={{ bgcolor: "#f7f8fb", p: 3 }}>
                     <Stack spacing={3}>
-                        {tab !== "pricing" && <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                        {!isManagementTab && <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
                             <Stack direction="row" spacing={1.5} flexWrap="wrap" useFlexGap>
                                 {hasElevatedAnalyticsAccess ? (
                                     <FormControl size="small" sx={{ minWidth: 160 }}>
@@ -372,6 +434,7 @@ export const Dashboard: React.FC<Props> = ({
                                 {scope !== "personal" && <FormControl size="small" sx={{ minWidth: 150 }}><InputLabel>User</InputLabel><Select value={userId} label="User" onChange={event => setUserId(event.target.value)}><MenuItem value="">All users</MenuItem>{options("users").map(item => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}</Select></FormControl>}
                                 {(tab === "tokens" || tab === "cost") && <FormControl size="small" sx={{ minWidth: 150 }}><InputLabel>Agent</InputLabel><Select value={agentId} label="Agent" onChange={event => setAgentId(event.target.value)}><MenuItem value="">All agents</MenuItem>{options("agents").map(item => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}</Select></FormControl>}
                                 {(tab === "tokens" || tab === "cost") && <FormControl size="small" sx={{ minWidth: 170 }}><InputLabel>LLM route</InputLabel><Select value={routeType} label="LLM route" onChange={event => setRouteType(event.target.value)}><MenuItem value="">All routes</MenuItem>{options("routes").map(item => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}</Select></FormControl>}
+                                {(tab === "tokens" || tab === "cost") && <FormControl size="small" sx={{ minWidth: 170 }}><InputLabel>Agent mode</InputLabel><Select value={requestMode} label="Agent mode" onChange={event => setRequestMode(event.target.value)}><MenuItem value="">All modes</MenuItem>{options("modes").map(item => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}</Select></FormControl>}
                                 {tab !== "audio" && <FormControl size="small" sx={{ minWidth: 150 }}><InputLabel>Provider</InputLabel><Select value={provider} label="Provider" onChange={event => setProvider(event.target.value)}><MenuItem value="">All providers</MenuItem>{options("providers").map(item => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}</Select></FormControl>}
                                 {tab !== "documents" && tab !== "audio" ? (
                                     <FormControl size="small" sx={{ minWidth: 170 }}><InputLabel>Model</InputLabel><Select value={model} label="Model" onChange={event => setModel(event.target.value)}><MenuItem value="">All models</MenuItem>{options("models").map(item => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}</Select></FormControl>
@@ -392,19 +455,23 @@ export const Dashboard: React.FC<Props> = ({
                             setModel("");
                             setProfileId("");
                             setRouteType("");
+                            setRequestMode("");
                             setFileType("");
                             setDocumentScope("");
-                        }}><Tab value="tokens" label="LLM tokens" /><Tab value="cost" label="Cost (USD)" /><Tab value="documents" label="Document processing" /><Tab value="audio" label="Audio" />{canManagePricing && <Tab value="pricing" label="Price catalog" />}</Tabs>
-                        {tab === "pricing" ? <UsagePricingPanel visible={dialogOpen && tab === "pricing"} suggestions={data?.filter_options} /> : <>
+                        }}><Tab value="tokens" label="LLM tokens" /><Tab value="cost" label="Cost (USD)" /><Tab value="documents" label="Document processing" /><Tab value="audio" label="Audio" />{canManagePricing && <Tab value="pricing" label="Price catalog" />}{canManagePricing && <Tab value="chargeback" label="Chargeback" />}{canManagePricing && <Tab value="automation" label="Reports & alerts" />}</Tabs>
+                        {tab === "pricing" ? <UsagePricingPanel visible={dialogOpen && tab === "pricing"} suggestions={data?.filter_options} prefill={pricePrefill} onPrefillConsumed={() => setPricePrefill(null)} /> : tab === "chargeback" ? <UsageChargebackPanel visible={dialogOpen && tab === "chargeback"} onCreatePrice={mapping => { setPricePrefill(mapping); setTab("pricing"); }} /> : tab === "automation" ? <UsageAutomationPanel visible={dialogOpen && tab === "automation"} /> : <>
                         <Stack direction="row" gap={2} flexWrap="wrap">
                             {tab === "tokens" ? <>
                                 <MetricCard icon={<AutoAwesomeOutlinedIcon />} label="Requests" value={overview.requests} loading={loading} />
+                                <MetricCard icon={<AnalyticsOutlinedIcon />} label="Model calls" value={overview.model_calls} loading={loading} />
                                 <MetricCard icon={<InputOutlinedIcon />} label="Input tokens" value={overview.input_tokens} loading={loading} />
                                 <MetricCard icon={<OutputOutlinedIcon />} label="Output tokens" value={overview.output_tokens} loading={loading} />
                                 <MetricCard icon={<AnalyticsOutlinedIcon />} label="Total tokens" value={overview.total_tokens} loading={loading} />
+                                <MetricCard icon={<AutoAwesomeOutlinedIcon />} label="Usage coverage" value={`${overview.usage_coverage_percent}%`} loading={loading} />
                             </> : tab === "cost" ? <>
-                                <MetricCard icon={<AnalyticsOutlinedIcon />} label="Estimated cost (USD)" value={`$${overview.estimated_cost_usd.toFixed(6)}`} loading={loading} />
+                                <MetricCard icon={<AnalyticsOutlinedIcon />} label="Estimated cost (USD)" value={overview.model_calls > 0 && overview.priced_model_calls === 0 ? "Unpriced" : `$${overview.estimated_cost_usd.toFixed(6)}`} loading={loading} />
                                 <MetricCard icon={<AutoAwesomeOutlinedIcon />} label="Pricing coverage" value={`${overview.pricing_coverage_percent}%`} loading={loading} />
+                                <MetricCard icon={<AutoAwesomeOutlinedIcon />} label="Usage coverage" value={`${overview.usage_coverage_percent}%`} loading={loading} />
                                 <MetricCard icon={<InputOutlinedIcon />} label="Unpriced tokens" value={overview.unpriced_tokens} loading={loading} />
                                 <MetricCard icon={<OutputOutlinedIcon />} label="Unpriced calls" value={overview.unpriced_model_calls} loading={loading} />
                             </> : tab === "documents" ? <>
@@ -412,24 +479,46 @@ export const Dashboard: React.FC<Props> = ({
                                 <MetricCard icon={<AnalyticsOutlinedIcon />} label="Processed pages" value={overview.processed_pages} loading={loading} />
                             </> : <>
                                 <MetricCard icon={<GraphicEqIcon />} label="Audio requests" value={overview.audio_requests} loading={loading} />
-                                <MetricCard icon={<InputOutlinedIcon />} label="Transcription seconds" value={Math.round(overview.transcription_seconds)} loading={loading} />
-                                <MetricCard icon={<OutputOutlinedIcon />} label="Speech characters" value={overview.speech_characters} loading={loading} />
-                                <MetricCard icon={<AnalyticsOutlinedIcon />} label="Estimated cost (USD)" value={`$${overview.audio_estimated_cost_usd.toFixed(6)}`} loading={loading} />
+                                <MetricCard icon={<InputOutlinedIcon />} label="Measured transcription minutes" value={(overview.transcription_seconds / 60).toFixed(2)} loading={loading} />
+                                <MetricCard icon={<OutputOutlinedIcon />} label="Failed requests" value={`${overview.audio_failed_requests} (${overview.audio_failure_rate_percent}%)`} loading={loading} />
+                                <MetricCard icon={<AutoAwesomeOutlinedIcon />} label="Duration coverage" value={`${overview.duration_coverage_percent}%`} loading={loading} />
+                                <MetricCard icon={<AnalyticsOutlinedIcon />} label="Estimated cost (USD)" value={overview.audio_successful_requests > 0 && overview.unpriced_audio_requests >= overview.audio_successful_requests ? "Unpriced" : `$${overview.audio_estimated_cost_usd.toFixed(6)}`} loading={loading} />
                             </>}
                         </Stack>
+                        {(tab === "tokens" || tab === "cost") && <Alert severity={overview.model_calls === 0 ? "info" : overview.usage_coverage_percent === 100 && (tab !== "cost" || overview.pricing_coverage_percent === 100) ? "success" : "warning"}>
+                            Usage coverage shows model calls with reported token data. Pricing coverage shows tokens matched to the versioned Price Catalog. Estimated cost is not a provider invoice or a closed chargeback amount.
+                        </Alert>}
+                        {tab === "audio" && <Alert severity={overview.transcription_requests === 0 || overview.duration_coverage_percent === 100 ? "info" : "warning"}>Measured duration is determined by the server before transcription. Billed duration prefers provider-reported usage and otherwise uses measured duration. Duration coverage below 100% means some legacy or unreadable files have unknown length.</Alert>}
                         <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }}>
                             <Typography fontWeight={800} mb={1}>{tab === "cost" ? "Estimated cost over time" : tab === "tokens" ? "Token usage over time" : tab === "documents" ? "Processed pages over time" : "Audio requests over time"}</Typography>
                             {loading ? <Skeleton height={320} /> : <BarChart height={320} dataset={data?.timeline ?? []} xAxis={[{ scaleType: "band", dataKey: "period" }]} series={series as any} />}
                         </Paper>
                         {tab === "tokens" || tab === "cost" ? (
-                            <Box display="grid" gridTemplateColumns={{ xs: "1fr", lg: "1fr 1fr" }} gap={2}>
-                                <BreakdownTable title="Models" rows={data?.breakdowns?.models ?? []} cost={tab === "cost"} />
-                                <BreakdownTable title="Providers" rows={data?.breakdowns?.providers ?? []} cost={tab === "cost"} />
-                                <BreakdownTable title="LLM routes" rows={data?.breakdowns?.routes ?? []} cost={tab === "cost"} />
-                                <BreakdownTable title="Agents" rows={data?.breakdowns?.agents ?? []} cost={tab === "cost"} />
-                                <BreakdownTable title="Teams" rows={data?.breakdowns?.teams ?? []} cost={tab === "cost"} />
-                                {scope !== "personal" && <BreakdownTable title="Users" rows={data?.breakdowns?.users ?? []} cost={tab === "cost"} />}
-                            </Box>
+                            <Stack spacing={2.5}>
+                                <Box>
+                                    <Typography variant="h6" fontWeight={850} mb={1.25}>Model and routing</Typography>
+                                    <Box display="grid" gridTemplateColumns={{ xs: "1fr", lg: "1fr 1fr" }} gap={2}>
+                                        <BreakdownTable title="Models" rows={data?.breakdowns?.models ?? []} cost={tab === "cost"} />
+                                        <BreakdownTable title="Providers" rows={data?.breakdowns?.providers ?? []} cost={tab === "cost"} />
+                                        <BreakdownTable title="LLM routes" rows={data?.breakdowns?.routes ?? []} cost={tab === "cost"} />
+                                        <BreakdownTable title="LLM profiles" rows={data?.breakdowns?.profiles ?? []} cost={tab === "cost"} />
+                                    </Box>
+                                </Box>
+                                <Box>
+                                    <Typography variant="h6" fontWeight={850} mb={1.25}>Agent context</Typography>
+                                    <Box display="grid" gridTemplateColumns={{ xs: "1fr", lg: "1fr 1fr" }} gap={2}>
+                                        <BreakdownTable title="Agent modes" rows={data?.breakdowns?.modes ?? []} cost={tab === "cost"} />
+                                        <BreakdownTable title="Agents" rows={data?.breakdowns?.agents ?? []} cost={tab === "cost"} />
+                                    </Box>
+                                </Box>
+                                <Box>
+                                    <Typography variant="h6" fontWeight={850} mb={1.25}>{tab === "cost" ? "Ownership and estimated allocation" : "Ownership"}</Typography>
+                                    <Box display="grid" gridTemplateColumns={{ xs: "1fr", lg: "1fr 1fr" }} gap={2}>
+                                        <BreakdownTable title={tab === "cost" ? "Teams — estimated allocation" : "Teams"} rows={data?.breakdowns?.teams ?? []} cost={tab === "cost"} />
+                                        {scope !== "personal" && <BreakdownTable title="Users" rows={data?.breakdowns?.users ?? []} cost={tab === "cost"} />}
+                                    </Box>
+                                </Box>
+                            </Stack>
                         ) : tab === "documents" ? (
                             <Box display="grid" gridTemplateColumns={{ xs: "1fr", lg: "1fr 1fr" }} gap={2}>
                                 <DocumentBreakdownTable title="Processing providers" rows={data?.document_breakdowns?.providers ?? data?.document_providers ?? []} />

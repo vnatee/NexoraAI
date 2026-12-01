@@ -86,20 +86,26 @@ def settings(**overrides):
 
 def test_jit_identity_uses_subject_and_does_not_grant_admin(stores):
     _, identities, _, users = stores
-    identity, user = oidc_auth._identity_user(
-        settings(),
-        {
-            "sub": "stable-subject",
-            "email": "person@example.com",
-            "email_verified": True,
-            "given_name": "Test",
-            "family_name": "Person",
-        },
-    )
+    with pytest.raises(oidc_auth.OIDCAuthError, match="license has not been assigned") as error:
+        oidc_auth._identity_user(
+            settings(),
+            {
+                "sub": "stable-subject",
+                "email": "person@example.com",
+                "email_verified": True,
+                "given_name": "Test",
+                "family_name": "Person",
+            },
+        )
 
+    identity = identities.documents[0]
+    user = users.documents[0]
+    assert error.value.status_code == 403
     assert identity["username_normalized"] == "stable-subject"
     assert user["is_sys_admin"] is False
     assert user["created_by_auth_provider"] == "oidc"
+    assert user["active"] is False
+    assert user["license_seat_status"] == "pending"
     assert len(identities.documents) == 1
     assert len(users.documents) == 1
 

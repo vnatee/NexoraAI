@@ -59,6 +59,17 @@ export type ChatAttachmentInput = {
     data_url: string;
 };
 
+export type PreparedAudioInput = {
+    id: string;
+    filename: string;
+    content_type: string;
+    size: number;
+    transcript_characters: number;
+    scope: "chat" | "playground";
+    created_at?: string | null;
+    expires_at?: string | null;
+};
+
 export type ChatDocumentAttachment = {
     id: string;
     filename: string;
@@ -90,6 +101,12 @@ export type ResponseContext = {
     data_points: string[];
     followup_questions: string[] | null;
     thoughts: Thoughts[];
+    evidence_matrix?: {
+        enabled: true;
+        scope: "knowledge_only" | "uploaded_only" | "both";
+        job_id?: string;
+        rows?: Record<string, string>[];
+    };
     actions?: ActionButton[];
     chartUrl?: string;
     chart?: ChartSpec; // ⭐ CHART CAPABILITY: mui-x-charts native props spec ที่ backend คืนมา
@@ -99,6 +116,18 @@ export type ResponseContext = {
         mime_type: string;
         content: string;
     };
+};
+
+export type EvidenceMatrixJob = {
+    id: string;
+    mode: "ask" | "chat";
+    conversation_id: string;
+    status: "queued" | "running" | "succeeded" | "failed";
+    stage: string;
+    progress_percent: number;
+    attempt: number;
+    result?: ChatAppResponse | null;
+    error?: { code: string; message: string } | null;
 };
 
 export type ChatAppResponseOrError = {
@@ -125,6 +154,7 @@ export type ChatAppRequest = {
     messages: ResponseMessage[];
     attachments?: ChatAttachmentInput[];
     document_attachment_ids?: string[];
+    audio_attachment_ids?: string[];
     evidence_matrix?: boolean;
     attachment_evidence_scope?: AttachmentEvidenceScope;
     conversation_id: string;
@@ -150,7 +180,7 @@ export type Config = {
     runtimeMode?: "azure" | "local";
     knowledgeStorageProvider?: "azure" | "minio";
     knowledgeSearchProvider?: "azure" | "qdrant";
-    agentRuntimeMode?: "legacy" | "langgraph" | "per_agent";
+    agentModePolicy?: "knowledge" | "agentic" | "per_agent";
     webSearchProvider?: "brave" | "searxng" | null;
     webSearchConfigured?: boolean;
     llmProvider?: string;
@@ -212,6 +242,7 @@ export type LLMVendor =
     | "google_gemini"
     | "anthropic_claude"
     | "ollama"
+    | "gpustack"
     | "groq"
     | "openrouter"
     | "mistral"
@@ -365,6 +396,9 @@ export type PrivateLLMWorker = {
     name: string;
     state: string;
     heartbeat_time?: string | null;
+    heartbeat_age_seconds?: number | null;
+    heartbeat_stale: boolean;
+    diagnostic?: string | null;
     worker_version: string;
     cpu_utilization_percent: number;
     memory_total_bytes: number;
@@ -393,7 +427,16 @@ export type PrivateLLMModel = {
     backend_version: string;
     replicas: number;
     ready_replicas: number;
+    reported_ready_replicas: number;
     categories: string[];
+    placement_strategy: string;
+    cluster_id?: number | string | null;
+    operational_state: "ready" | "degraded" | "unavailable" | "stopped";
+    ready_workers: number;
+    worker_ids: Array<number | string>;
+    replica_distribution: Array<{ worker_id: number | string; instances: number }>;
+    stuck_instances: number;
+    multi_worker_ready: boolean;
     stale: boolean;
     updated_at?: string | null;
 };
@@ -454,6 +497,9 @@ export type PrivateLLMInstance = {
     model_id: number | string;
     model_name: string;
     state: string;
+    diagnostic?: string | null;
+    state_age_seconds?: number | null;
+    stuck: boolean;
     worker_ids: number[];
     gpu_indexes: number[];
     vram_claim_bytes: number;
@@ -477,6 +523,9 @@ export type PrivateLLMInventory = {
         models: number;
         ready_models: number;
         running_instances: number;
+        stuck_instances: number;
+        degraded_models: number;
+        multi_worker_models: number;
         clusters: number;
         ready_clusters: number;
     };
@@ -493,6 +542,25 @@ export type PrivateLLMInventory = {
     workers: PrivateLLMWorker[];
     models: PrivateLLMModel[];
     instances: PrivateLLMInstance[];
+};
+
+export type PrivateLLMReadiness = {
+    checked_at: string;
+    status: "ready" | "degraded" | "unavailable";
+    summary: {
+        models_checked: number;
+        models_ready: number;
+        stuck_instances: number;
+        ready_workers: number;
+        workers: number;
+    };
+    models: Array<{
+        model_id: number | string;
+        model: string;
+        status: "ready" | "unavailable" | "skipped";
+        error_code?: string | null;
+        latency_ms: number;
+    }>;
 };
 
 export type PrivateLLMRollout = {
@@ -713,6 +781,9 @@ export interface LicenseStatusResponse {
     audit_mode: boolean;
     trial_available: boolean;
     evaluated_at?: string;
+    feature_access: Record<string, boolean>;
+    feature_catalog: Array<{ key: string; label: string; description: string }>;
+    named_users: NamedUserSeatSummary;
     trial?: {
         started_at: string;
         expires_at: string;
@@ -732,6 +803,28 @@ export interface LicenseStatusResponse {
         capacities: Record<string, number | null>;
         installation_id?: string | null;
     };
+}
+
+export interface NamedUserSeatSummary {
+    capacity: number | null;
+    assigned: number;
+    available: number | null;
+    bootstrap_exempt_user_id?: string | null;
+}
+
+export interface NamedUserSeatUser {
+    user_id: string;
+    name: string;
+    email: string;
+    active: boolean;
+    is_sys_admin: boolean;
+    seat_status: "assigned" | "pending" | "unassigned" | "exempt";
+    slot?: number | null;
+}
+
+export interface NamedUserSeatsResponse {
+    summary: NamedUserSeatSummary;
+    users: NamedUserSeatUser[];
 }
 
 export interface AgentToolPolicy {
@@ -880,11 +973,12 @@ export interface AgentConfig {
     max_tokens?: number | null;
     llm_profile_id?: string;
     audio_profile_id?: string;
-    runtime?: "legacy" | "langgraph";
+    agent_mode?: "knowledge" | "agentic";
     image_input_enabled?: boolean;
     document_attachments_enabled?: boolean;
     tool_settings?: AgentToolSettings;
     guardrails?: AgentGuardrailPolicy;
+    appearance?: AgentAppearance;
 
     create_at?: string;
     update_at?: string;
@@ -909,6 +1003,15 @@ export interface User {
     local_username?: string;
     local_password?: string;
     auth_providers?: string[];
+}
+
+export interface SystemBrandingSettings {
+    has_logo: boolean;
+    logo_url: string | null;
+    version: string;
+    logo_width?: number | null;
+    logo_height?: number | null;
+    updated_at?: string | null;
 }
 
 export interface AuthProfile {
@@ -1115,11 +1218,16 @@ export interface AgentConf {
     max_tokens?: number | null;
     llm_profile_id?: string;
     audio_profile_id?: string;
-    runtime?: "legacy" | "langgraph";
+    agent_mode?: "knowledge" | "agentic";
     image_input_enabled?: boolean;
     document_attachments_enabled?: boolean;
     tool_settings?: AgentToolSettings;
     guardrails?: AgentGuardrailPolicy;
+    appearance?: AgentAppearance;
+}
+
+export interface AgentAppearance {
+    icon_data_url?: string;
 }
 
 export interface AgentGuardrailPolicy {
@@ -1249,6 +1357,9 @@ export interface AgentPlaygroundTraceStep {
         source?: string;
         risk_level?: string;
         automatic?: boolean;
+        error_code?: string;
+        http_status?: number | null;
+        correlation_ids?: Record<string, string>;
         argument_keys?: string[];
         requested_tools?: string[];
         token_usage?: {
@@ -1264,10 +1375,11 @@ export interface AgentPlaygroundResponse {
     answer: string;
     citations: string[];
     diagnostics: {
-        runtime: "legacy" | "langgraph";
+        agent_mode: "knowledge" | "agentic";
         safe_mode: boolean;
-        mail_mode: "test" | "live";
-        legacy_boundary: string | null;
+        execution_mode: "test" | "live";
+        live_permission: "ask" | "full_access";
+        knowledge_boundary: string | null;
         model: string;
         profile_id: string;
         route_type: string;
@@ -1335,6 +1447,157 @@ export interface UsagePriceProfile {
 export type UsagePriceProfilePayload = Omit<UsagePriceProfile, "_id" | "currency" | "enabled" | "local_tco"> & {
     local_tco?: Record<string, number>;
 };
+
+export interface ChargebackTeamRule {
+    team_id: string;
+    monthly_budget_usd?: number | null;
+    markup_percent?: number | null;
+}
+
+export interface ChargebackSettings {
+    _id: "system";
+    version: number;
+    timezone: string;
+    display_currency: "USD" | "THB";
+    shared_monthly_cost_usd: number;
+    allocation_method: "proportional_estimated_cost" | "proportional_tokens" | "equal_active_teams";
+    default_markup_percent: number;
+    budget_warning_percent: number;
+    team_rules: ChargebackTeamRule[];
+    updated_at?: string | null;
+}
+
+export interface ChargebackFxRate {
+    _id: string;
+    base_currency: "USD";
+    quote_currency: "THB";
+    rate: number;
+    effective_from: string;
+    effective_to?: string | null;
+    source_reference: string;
+    enabled: boolean;
+}
+
+export interface MissingPriceMapping {
+    provider: string;
+    provider_id: string;
+    model: string;
+    profile_id: string;
+    profile_name: string;
+    route_type: string;
+    calls: number;
+    tokens: number;
+    unavailable_calls: number;
+    first_seen: string;
+    last_seen: string;
+}
+
+export interface ChargebackTeamSummary {
+    team_id: string;
+    team_name: string;
+    requests: number;
+    model_calls: number;
+    total_tokens: number;
+    llm_cost_usd: number;
+    audio_cost_usd: number;
+    variable_cost_usd: number;
+    shared_cost_usd: number;
+    markup_percent: number;
+    markup_usd: number;
+    chargeback_usd: number;
+    forecast_chargeback_usd: number;
+    chargeback_thb?: number | null;
+    forecast_chargeback_thb?: number | null;
+    budget_usd?: number | null;
+    forecast_budget_percent?: number | null;
+    allocation_weight_percent: number;
+}
+
+export interface ChargebackSummary {
+    period: { key: string; start: string; end: string; effective_end: string; days: number; progress_percent: number; is_current: boolean; is_complete: boolean };
+    overview: {
+        requests: number; model_calls: number; total_tokens: number;
+        usage_coverage_percent: number; pricing_coverage_percent: number;
+        unpriced_model_calls: number; unpriced_audio_requests: number;
+        repriced_model_calls: number;
+        variable_cost_usd: number; shared_cost_usd: number;
+        chargeback_usd: number; forecast_chargeback_usd: number;
+        chargeback_thb?: number | null; forecast_chargeback_thb?: number | null;
+    };
+    fx_rate?: { _id: string; rate: number; effective_from: string; source_reference: string } | null;
+    settings_version: number;
+    allocation_method: string;
+    teams: ChargebackTeamSummary[];
+    users: Array<{ key: string; label: string; requests: number; model_calls: number; total_tokens: number; estimated_variable_cost_usd: number; estimated_variable_cost_thb?: number | null; usage_coverage_percent: number; pricing_coverage_percent: number }>;
+    agents: Array<{ key: string; label: string; requests: number; model_calls: number; total_tokens: number; estimated_variable_cost_usd: number; estimated_variable_cost_thb?: number | null; usage_coverage_percent: number; pricing_coverage_percent: number }>;
+}
+
+export interface ChargebackPeriod {
+    _id: string;
+    period_key: string;
+    revision: number;
+    status: "closed" | "voided";
+    timezone: string;
+    display_currency: "USD" | "THB";
+    snapshot_sha256: string;
+    closed_at: string;
+    voided_at?: string | null;
+    void_reason?: string;
+    summary: ChargebackSummary;
+}
+
+export interface ChargebackResponse {
+    settings: ChargebackSettings;
+    summary: ChargebackSummary;
+    fx_rates: ChargebackFxRate[];
+    periods: ChargebackPeriod[];
+    missing_price_mappings: MissingPriceMapping[];
+    teams: Array<{ _id: string; name: string }>;
+}
+
+export interface UsageAutomationPolicy {
+    _id: string;
+    name: string;
+    scope: "system" | "team";
+    team_id: string;
+    frequency: "daily" | "weekly" | "monthly";
+    timezone: string;
+    delivery_hour: number;
+    delivery_minute: number;
+    day_of_week: number;
+    day_of_month: number;
+    mail_connection_id: string;
+    recipient_user_ids: string[];
+    attach_pdf: boolean;
+    attach_xlsx: boolean;
+    enabled: boolean;
+    next_report_at?: string;
+    next_alert_at?: string;
+    last_error_code?: string | null;
+    alerts: {
+        enabled: boolean;
+        monthly_budget_usd?: number | null;
+        budget_warning_percent: number;
+        usage_coverage_min_percent: number;
+        pricing_coverage_min_percent: number;
+        minimum_model_calls: number;
+        cooldown_hours: number;
+    };
+}
+
+export type UsageAutomationPolicyPayload = Omit<UsageAutomationPolicy, "_id" | "next_report_at" | "next_alert_at" | "last_error_code">;
+
+export interface UsageAutomationConfig {
+    teams: Array<{ _id: string; name: string }>;
+    users: Array<{ _id: string; name: string; email: string; is_system_admin: boolean; team_ids: string[]; can_view_system: boolean; report_team_ids: string[] }>;
+    mail_profiles: Array<{ _id: string; name: string; email_address: string; provider: string; owner_scope: "system" | "team"; team_id: string; team_name: string }>;
+}
+
+export interface UsageAutomationHistory {
+    policies: UsageAutomationPolicy[];
+    runs: Array<Record<string, unknown>>;
+    alerts: Array<Record<string, unknown>>;
+}
 export interface Agent {
     _id: string;
     agent_name: string;
@@ -1361,11 +1624,11 @@ export interface AgentCatalogItem {
     publisher_type: "team" | "system";
     created_by: { _id: string; name: string };
     visibility: "team" | "selected_teams" | "all_teams";
-    status: "published" | "unpublished";
+    status: "published" | "unpublished" | "retired";
     latest_version: number;
     requirements: {
         llm_profile_id?: string;
-        runtime?: string;
+        agent_mode?: "knowledge" | "agentic";
         uses_knowledge?: boolean;
         declared_tools?: string[];
     };
@@ -1373,9 +1636,52 @@ export interface AgentCatalogItem {
     installed_version?: number | null;
     update_available?: boolean;
     installed_agent_id?: string | null;
+    upgrade_request?: AgentCatalogUpgradeRequest | null;
+    rollback_available?: boolean;
+    rollback_request_id?: string | null;
+    rollback_upgrade?: AgentCatalogUpgradeRequest | null;
     source_agent_id?: string;
     allowed_team_ids?: string[];
+    active_installations?: number;
+    editable_agent?: {
+        agent_name: string;
+        config: AgentConf;
+        prompt: Prompt;
+    };
     updated_at?: string;
+    icon_data_url?: string;
+}
+
+export interface AgentCatalogUpgradeDiff {
+    path: string;
+    status: "catalog_change" | "team_change" | "conflict" | "preserved_team_binding";
+    base: string;
+    current: string;
+    target: string;
+}
+
+export interface AgentCatalogUpgradeRequest {
+    _id: string;
+    source_version: number;
+    target_version: number;
+    revision_id: string;
+    status: "pending_approval" | "approved" | "applied" | "rejected" | "rolled_back";
+    conflict_resolution: "preserve_team" | "use_catalog";
+    conflict_count: number;
+    change_count: number;
+    diff: AgentCatalogUpgradeDiff[];
+    created_at?: string;
+    applied_at?: string;
+    rolled_back_at?: string;
+}
+
+export interface AgentCatalogUpgradePlan {
+    source_version: number;
+    target_version: number;
+    change_count: number;
+    conflict_count: number;
+    diff: AgentCatalogUpgradeDiff[];
+    requirements: AgentCatalogItem["requirements"];
 }
 
 export interface UserPermission {
@@ -1643,6 +1949,7 @@ export interface MailPublicConfig {
 export interface MailEmailConfig {
     _id: string;
     team_id: string;
+    owner_scope?: "catalog" | "system" | "team";
     name: string;
     provider: MailProvider;
     account_mode: "shared" | "personal";
@@ -1763,7 +2070,7 @@ export interface AgentInvocationKey {
 
 export interface AgentInvocationKeyOptions {
     items: AgentInvocationKey[];
-    available_agents: Array<{ _id: string; name: string; runtime: string }>;
+    available_agents: Array<{ _id: string; name: string; agent_mode: "agentic" }>;
     available_data_groups: Array<{ _id: string; name: string }>;
     available_external_data_groups: Array<{ _id: string; name: string }>;
 }

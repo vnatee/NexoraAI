@@ -70,7 +70,7 @@ def test_agent_revision_clones_and_atomically_promotes_agent_and_bindings(monkey
         "_id": "active-1",
         "agent_name": "Active",
         "prompt": {"task": "old"},
-        "config": {"runtime": "langgraph", "temperature": 0.2},
+        "config": {"agent_mode": "agentic", "temperature": 0.2},
         "lifecycle_status": "active",
         "delete_at": None,
         "update_at": updated_at,
@@ -102,7 +102,7 @@ def test_agent_revision_clones_and_atomically_promotes_agent_and_bindings(monkey
 
     revision["agent_name"] = "Revised"
     revision["prompt"] = {"task": "new"}
-    revision["config"] = {"runtime": "langgraph", "temperature": 0.7}
+    revision["config"] = {"agent_mode": "agentic", "temperature": 0.7}
     first_collection = collections[agents_module.AGENT_BINDING_COLLECTIONS[0]]
     first_collection.delete_many({"agent_id": revision["_id"]})
 
@@ -145,6 +145,39 @@ def test_agent_revision_publish_rejects_stale_active_agent(monkeypatch):
         assert "changed after this revision" in str(error)
     else:
         raise AssertionError("stale revision should not publish")
+
+
+def test_agent_revision_publish_accepts_legacy_active_agent_without_lifecycle_status(monkeypatch):
+    updated_at = datetime.utcnow()
+    active = {
+        "_id": "active-legacy",
+        "agent_name": "Legacy active",
+        "prompt": {"task": "old"},
+        "config": {},
+        "delete_at": None,
+        "update_at": updated_at,
+    }
+    revision = {
+        "_id": "revision-legacy",
+        "revision_of": "active-legacy",
+        "revision_base_updated_at": updated_at,
+        "agent_name": "Updated legacy active",
+        "prompt": {"task": "new"},
+        "config": {},
+    }
+    collections = {
+        "agents": FakeCollection([active, revision]),
+        **{name: FakeCollection() for name in agents_module.AGENT_BINDING_COLLECTIONS},
+    }
+    monkeypatch.setattr(agents_module, "db", collections)
+    monkeypatch.setattr(agents_module, "agents_collection", collections["agents"])
+
+    published = agents_module.publish_agent_revision(revision, active)
+
+    assert published["_id"] == "active-legacy"
+    assert published["agent_name"] == "Updated legacy active"
+    assert published["prompt"] == {"task": "new"}
+    assert collections["agents"].find_one({"_id": "revision-legacy"}) is None
 
 
 def test_agent_revision_publish_rolls_back_bindings_when_final_update_fails(monkeypatch):

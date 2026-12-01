@@ -25,9 +25,10 @@ import asyncio
 # End of Scraping import
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from typing import Any, Dict, Union, cast
+from typing import Any, Dict, Mapping, Union, cast
 from datetime import datetime, timedelta, timezone
-from tokens_usage.save_tokens_usage import insert_user_usage
+from zoneinfo import ZoneInfo
+from tokens_usage.save_tokens_usage import ensure_usage_event_indexes, insert_user_usage
 from feedback.createfeedback import insert_feedback
 from feedback.getfeedback import get_all_feedback
 from mongo_table_connecters.mongo_connector import get_database
@@ -51,6 +52,13 @@ from mongo_table_connecters.web_source_scans import (
 )
 from mongo_table_connecters.teams import insert_team, get_all_teams, get_team_by_id, get_team_by_data_group_id, get_team_by_agent_id, update_team, get_team_by_user_id, delete_team_by_id
 from mongo_table_connecters.users import get_user_by_id, get_user_by_ad_email, get_all_user_by_is_sys_admin, get_all_users, insert_user, delete_user_by_id, update_user
+from mongo_table_connecters.ui_branding import (
+    delete_system_logo,
+    get_system_branding,
+    normalize_agent_icon_data_url,
+    save_system_logo,
+    serialize_system_branding,
+)
 from mongo_table_connecters.local_auth import (
     LocalAuthError,
     authenticate_local_user,
@@ -130,6 +138,17 @@ from mongo_table_connecters.license_settings import (
     import_license,
     start_trial,
 )
+from mongo_table_connecters.license_seats import (
+    NamedSeatError,
+    assign_named_seat,
+    ensure_named_seat_indexes,
+    has_named_seat,
+    is_bootstrap_exempt,
+    list_named_seat_users,
+    revoke_named_seat,
+    reconcile_active_users,
+    transfer_bootstrap_exemption,
+)
 from core.licensing import LicenseVerificationError, load_verification_keys
 from mongo_table_connecters.chat_history import (
     configured_retention_days as configured_chat_history_retention_days,
@@ -158,6 +177,7 @@ from mongo_table_connecters.usage_quotas import (
 from core.usage_quotas import UsageQuotaPolicy
 from mongo_table_connecters.agents import (
     activate_agent_by_id,
+    agent_revision_fingerprint,
     create_or_resume_agent_revision,
     delete_agent_cascade,
     ensure_agent_indexes,
@@ -167,8 +187,11 @@ from mongo_table_connecters.agents import (
     is_expired_agent_draft,
     list_expired_agent_draft_ids,
     publish_agent_revision,
+    replace_revision_bindings,
+    snapshot_agent_release,
     update_agent,
 )
+from mongo_table_connecters.agent_mode_migration import migrate_agent_mode_contract
 from mongo_table_connecters.agent_invocation_jobs import (
     AgentInvocationJobError,
     claim_agent_invocation_job,
@@ -182,6 +205,21 @@ from mongo_table_connecters.agent_invocation_jobs import (
     release_agent_invocation_job,
     retry_agent_invocation_job,
     serialize_agent_invocation_job,
+)
+from mongo_table_connecters.evidence_matrix_jobs import (
+    EvidenceMatrixJobError,
+    claim_evidence_matrix_job,
+    complete_evidence_matrix_job,
+    create_evidence_matrix_job,
+    decrypt_evidence_matrix_job_input,
+    ensure_evidence_matrix_job_indexes,
+    get_evidence_matrix_job,
+    heartbeat_evidence_matrix_job,
+    list_recoverable_evidence_matrix_jobs,
+    release_evidence_matrix_job,
+    retry_evidence_matrix_job,
+    serialize_evidence_matrix_job,
+    update_evidence_matrix_job_progress,
 )
 from mongo_table_connecters.agent_invocation_keys import (
     ACCESS_TYPE_EXTERNAL,
@@ -211,15 +249,28 @@ from mongo_table_connecters.knowledge_metadata_profiles import (
     profile_projection,
 )
 from mongo_table_connecters.agent_catalog import (
+    active_installation_count,
+    archive_catalog_item,
+    catalog_upgrade_diff,
+    create_upgrade_request,
+    deactivate_installations_for_agent,
     ensure_agent_catalog_indexes,
     get_active_installation,
     get_catalog_item,
     get_catalog_version,
+    get_latest_applied_upgrade,
+    get_open_upgrade_request,
+    get_upgrade_request,
     insert_catalog_audit_event,
     is_visible_to_team,
     list_catalog_items,
+    merge_catalog_upgrade,
+    pending_upgrade_count,
     publish_agent,
+    public_upgrade_request,
     record_installation,
+    transition_installation,
+    update_upgrade_request,
     update_catalog_item,
 )
 from mongo_table_connecters.llm_providers import (
@@ -304,8 +355,7 @@ from mongo_table_connecters.integration_catalog import (
 from mongo_table_connecters.integration_lifecycle_events import insert_integration_lifecycle_event
 from mongo_table_connecters.database_binding import insert_database_binding, get_database_binding_by_id, get_database_bindings_by_agent_id, get_all_database_bindings, update_database_binding, delete_database_binding_by_id
 # ⭐ CHART CAPABILITY: import chart binding functions
-from mongo_table_connecters.chart_binding import insert_chart_binding, get_chart_bindings_by_agent_id, get_enabled_chart_bindings_by_agent_id, update_chart_binding, delete_chart_binding_by_id
-from db_retrieval import get_agent_mongodb_sources
+from mongo_table_connecters.chart_binding import insert_chart_binding, get_chart_bindings_by_agent_id, update_chart_binding, delete_chart_binding_by_id
 from database_connectors import normalize_database_config, test_database_connection
 from smtp.send_mail import send_approve_mail, approved_mail, rejected_mail
 from mongo_table_connecters.mail_template import insert_mail_template, get_all_mail_template
@@ -314,6 +364,7 @@ from mongo_table_connecters.mail_connections import (
     get_mail_connection,
     insert_mail_connection,
     list_mail_connections,
+    mail_owner_scope,
     normalize_mail_connection,
     serialize_mail_connection,
     soft_delete_mail_connection,
@@ -420,6 +471,15 @@ from mongo_table_connecters.audio_routing_settings import (
     save_audio_routing_settings,
 )
 from mongo_table_connecters.audio_usage import ensure_audio_usage_indexes, record_audio_usage
+from mongo_table_connecters.chat_audio_attachments import (
+    create_audio_attachment,
+    delete_audio_attachment,
+    delete_conversation_audio_attachments,
+    ensure_audio_attachment_indexes,
+    get_audio_attachments,
+    list_audio_attachments,
+    serialize_audio_attachment,
+)
 from core.knowledge_store import (
     AzureKnowledgeObjectStore,
     KnowledgeObjectNotFound,
@@ -514,7 +574,6 @@ from approaches.promptmanager import PromptyManager
 from approaches.retrievethenread import RetrieveThenReadApproach
 from approaches.retrievethenreadvision import RetrieveThenReadVisionApproach
 from agent_runtime.factory import create_agent_runtime
-from agent_runtime.charting import ChartValidationError, validate_echarts_spec
 from agent_runtime.adapters.mcp import (
     MCPServerConfig,
     discover_mcp_tools,
@@ -633,6 +692,13 @@ from core.private_llm_control_plane import (
     rollout_preflight,
 )
 from core.llm_vendors import apply_llm_vendor_chat_policy, get_llm_vendor, infer_llm_vendor
+from core.agent_modes import (
+    AGENTIC_MODE,
+    KNOWLEDGE_MODE,
+    effective_agent_mode,
+    validate_agent_mode,
+    validate_agent_mode_policy,
+)
 from core.model_profiles import (
     DEFAULT_LLM_PROFILE_ID,
     LLMProfile,
@@ -671,7 +737,13 @@ from core.guardrails import (
     sanitize_untrusted_context,
 )
 from core.sessionhelper import create_session_id, ensure_conversation_id
-from decorators import authenticated, authenticated_path
+from core.evidence_matrix_export import (
+    EvidenceMatrixExportError,
+    build_evidence_matrix_workbook,
+    normalize_evidence_matrix_rows,
+    parse_evidence_matrix_markdown,
+)
+from decorators import authenticated, authenticated_path, invalidate_license_access_cache
 from error import error_dict, error_response
 from prepdocs import (
     setup_file_processors,
@@ -680,13 +752,52 @@ from prepdocs import (
 from prepdocslib.filestrategy import UploadUserFileStrategy
 from prepdocslib.listfilestrategy import File
 from prepdocslib.docinteldb import insert_document_processing_usage
-from mongo_table_connecters.usage_analytics import audio_usage_csv, get_usage_analytics, usage_cost_csv
+from mongo_table_connecters.usage_analytics import (
+    audio_usage_csv,
+    get_usage_analytics,
+    usage_cost_csv,
+    usage_cost_xlsx,
+)
 from mongo_table_connecters.usage_pricing import (
     create_price_profile,
     ensure_usage_pricing_indexes,
     list_price_profiles,
     retire_price_profile,
     serialize_price_profile,
+)
+from mongo_table_connecters.usage_chargeback import (
+    build_chargeback_summary,
+    chargeback_finance_xlsx,
+    close_chargeback_period,
+    create_fx_rate,
+    ensure_usage_chargeback_indexes,
+    get_chargeback_period,
+    get_chargeback_settings,
+    list_chargeback_periods,
+    list_fx_rates,
+    list_missing_price_mappings,
+    normalize_chargeback_settings,
+    retire_fx_rate,
+    save_chargeback_settings,
+    serialize_chargeback,
+    void_chargeback_period,
+)
+from mongo_table_connecters.usage_automation import (
+    create_usage_automation_policy,
+    delete_usage_automation_policy,
+    ensure_usage_automation_indexes,
+    get_usage_automation_policy,
+    list_usage_automation_alerts,
+    list_usage_automation_policies,
+    list_usage_automation_runs,
+    normalize_usage_automation_policy,
+    serialize_usage_automation,
+    update_usage_automation_policy,
+)
+from core.usage_automation_service import (
+    authorized_report_recipients,
+    run_usage_automation_cycle,
+    run_usage_automation_policy_now,
 )
 from addons.scraping_web import (
     WebScrapingError,
@@ -725,19 +836,19 @@ def _validate_agent_model_config(config: object) -> dict[str, Any]:
             raise ValueError(f"Unknown or disabled Audio Profile '{audio_profile_id}'")
         if not audio_profile_allowed(audio_profile):
             raise ValueError("The selected Audio Profile is blocked by the system routing policy")
-    runtime = str(config.get("runtime") or "legacy").strip().lower()
-    if runtime not in ("legacy", "langgraph"):
-        raise ValueError("Agent runtime must be 'legacy' or 'langgraph'")
-    if runtime == "langgraph" and not profiles[profile_id].supports_tools:
-        raise ValueError("LangGraph runtime requires a model with Supports tool / function calling enabled")
+    if "runtime" in config or "runtime_mode" in config:
+        raise ValueError("Agent runtime fields are no longer supported; use agent_mode")
+    agent_mode = validate_agent_mode(config.get("agent_mode"))
+    if agent_mode == AGENTIC_MODE and not profiles[profile_id].supports_tools:
+        raise ValueError("Agentic mode requires a model with Supports tool / function calling enabled")
     for policy_field in ("image_input_enabled", "document_attachments_enabled"):
         if policy_field in config and not isinstance(config[policy_field], bool):
             raise ValueError(f"Agent {policy_field} must be a boolean")
     image_input_enabled = config.get("image_input_enabled") is True
     if image_input_enabled and not profiles[profile_id].supports_vision:
         raise ValueError("Image input requires an LLM profile with Supports image / vision input enabled")
-    if image_input_enabled and runtime == "langgraph":
-        raise ValueError("Image input is not yet supported by the LangGraph runtime")
+    if image_input_enabled and agent_mode == AGENTIC_MODE:
+        raise ValueError("Image input is not yet supported by Agentic mode")
     raw_tool_settings = config.get("tool_settings") or {}
     if not isinstance(raw_tool_settings, dict):
         raise ValueError("Agent tool_settings must be an object")
@@ -755,7 +866,10 @@ def _validate_agent_model_config(config: object) -> dict[str, Any]:
         for server_id, tool_names in raw_mcp_allowlists.items()
         if str(server_id).strip()
     }
-    web_search_enabled = raw_tool_settings.get("web_search", False) is True
+    web_search_enabled = (
+        agent_mode == AGENTIC_MODE
+        and raw_tool_settings.get("web_search", False) is True
+    )
     web_search_connection_id = (
         str(raw_tool_settings.get("web_search_connection_id") or "").strip()
         if web_search_enabled
@@ -766,8 +880,6 @@ def _validate_agent_model_config(config: object) -> dict[str, Any]:
     )
     if web_search_enabled and not web_search_domains:
         raise ValueError("Web Search requires at least one allowed domain")
-    if web_search_enabled and runtime != "langgraph":
-        raise ValueError("Web Search requires the LangGraph runtime")
     tool_settings = {
         "knowledge_search": knowledge_search,
         "external_database": raw_tool_settings.get("external_database", True) is not False,
@@ -799,16 +911,42 @@ def _validate_agent_model_config(config: object) -> dict[str, Any]:
         ),
         "tool_policy": normalize_tool_policy(raw_tool_settings.get("tool_policy")),
     }
+    if agent_mode == KNOWLEDGE_MODE:
+        tool_settings.update(
+            {
+                "knowledge_search": "always",
+                "external_database": False,
+                "rest_integrations": False,
+                "mail": False,
+                "business_documents": False,
+                "messaging": False,
+                "mcp": False,
+                "chart": False,
+                "web_search": False,
+                "web_search_connection_id": "",
+                "subagents": False,
+                "mcp_server_ids": [],
+                "mcp_tool_allowlists": {},
+                "subagent_ids": [],
+            }
+        )
     guardrails = GuardrailPolicy.from_config(config.get("guardrails")).serialize()
+    raw_appearance = config.get("appearance") or {}
+    if not isinstance(raw_appearance, dict):
+        raise ValueError("Agent appearance must be an object")
+    appearance = {
+        "icon_data_url": normalize_agent_icon_data_url(raw_appearance.get("icon_data_url"))
+    }
     return {
         **config,
         "llm_profile_id": profile_id,
         "audio_profile_id": audio_profile_id,
-        "runtime": runtime,
+        "agent_mode": agent_mode,
         "image_input_enabled": image_input_enabled,
         "document_attachments_enabled": config.get("document_attachments_enabled", True) is not False,
         "tool_settings": tool_settings,
         "guardrails": guardrails,
+        "appearance": appearance,
     }
 
 
@@ -931,6 +1069,16 @@ def _apply_agent_llm_profile(
         profile = profiles[DEFAULT_LLM_PROFILE_ID]
         profile_id = DEFAULT_LLM_PROFILE_ID
 
+    _require_runtime_feature(
+        "runtime.enterprise_gateway"
+        if profile.managed_provider_id == "ai_gateway"
+        else "runtime.builtin"
+    )
+    if profile.managed_provider_id and profile.managed_provider_id != "ai_gateway":
+        provider_document = get_llm_provider(profile.managed_provider_id)
+        if provider_document and infer_llm_vendor(provider_document).id in {"gpustack", "ollama", "vllm", "localai"}:
+            _require_runtime_feature("runtime.private_ai")
+
     overrides = context.setdefault("overrides", {})
     if profile.managed_provider_id == "ai_gateway" and overrides.get("use_agentic_retrieval"):
         raise AccessControlError(
@@ -1001,8 +1149,11 @@ def _usage_metadata(
     overrides = context.get("overrides") if isinstance(context.get("overrides"), dict) else {}
     agent = agent_document if agent_document is not None else get_agent_by_id(agent_id) if agent_id else None
     agent_config = (agent or {}).get("config") or {}
+    profile_id = str(overrides.get("_llm_profile_id") or "")
+    profile = (overrides.get("_llm_profiles") or {}).get(profile_id)
     return {
         "agent_id": str(agent_id or ""),
+        "logical_agent_id": str((agent or {}).get("revision_of") or agent_id or ""),
         "agent_name": str(
             (agent or {}).get("agent_name")
             or (agent or {}).get("name")
@@ -1012,9 +1163,10 @@ def _usage_metadata(
         "provider_id": str(overrides.get("_llm_provider_id") or ""),
         "model": str(overrides.get("_llm_model") or "unknown"),
         "deployment": str(overrides.get("_llm_deployment") or ""),
-        "profile_id": str(overrides.get("_llm_profile_id") or ""),
+        "profile_id": profile_id,
+        "profile_name": str(getattr(profile, "label", "") or profile_id),
         "route_type": str(overrides.get("_llm_route_type") or "unknown"),
-        "runtime": str(agent_config.get("runtime") or "legacy"),
+        "agent_mode": _effective_agent_mode(agent_config),
         "workload": workload,
         "usage_event_id": str(context.get("usage_request_id") or ""),
     }
@@ -1101,7 +1253,21 @@ async def _persist_user_usage(
         await _finish_usage_reservation(context, state="released")
         return
     try:
-        result = await asyncio.to_thread(insert_user_usage, auth_claims, response, mode, metadata)
+        try:
+            price_profiles = await asyncio.to_thread(list_price_profiles)
+        except Exception:
+            price_profiles = []
+            current_app.logger.exception(
+                "Unable to load the price catalog; usage will be persisted as unpriced"
+            )
+        result = await asyncio.to_thread(
+            insert_user_usage,
+            auth_claims,
+            response,
+            mode,
+            metadata,
+            price_profiles=price_profiles,
+        )
     except Exception:
         await _finish_usage_reservation(context, state="metering_failed")
         current_app.logger.exception("Unable to persist durable LLM usage event")
@@ -1117,7 +1283,23 @@ def _require_system_admin(auth_claims: dict[str, Any]) -> dict[str, Any]:
     user = _application_user_for_claims(auth_claims)
     if not user or not user.get("active", True) or not user.get("is_sys_admin"):
         abort(403)
+    licensed_feature = _licensed_feature_for_request_path(request.path)
+    if licensed_feature:
+        status = _current_license_status()
+        if status.get("feature_access", {}).get(licensed_feature) is not True:
+            abort(403, description=f"Feature '{licensed_feature}' is not licensed")
     return user
+
+
+def _licensed_feature_for_request_path(path: str) -> str | None:
+    normalized = str(path or "")
+    if normalized.startswith("/admin/llm-providers"):
+        return "runtime.builtin"
+    if normalized.startswith("/admin/ai-gateway"):
+        return "runtime.enterprise_gateway"
+    if normalized.startswith("/admin/private-llm"):
+        return "runtime.private_ai"
+    return None
 
 
 def _is_system_admin(auth_claims: dict[str, Any]) -> bool:
@@ -1278,6 +1460,13 @@ def _require_agent_integration_team(agent_id: str, integration: dict[str, Any] |
     integration_team_id = str(integration.get("team_id") or "")
     if not integration_team_id or integration_team_id != str(team.get("_id") or ""):
         raise AccessControlError("Integration is not assigned to the Agent's team")
+
+
+def _require_team_mail_profile(document: dict[str, Any] | None) -> None:
+    if not document or mail_owner_scope(document) != "team":
+        raise AccessControlError(
+            "Only a Team Mail Profile can be used by Users and Agents"
+        )
 
 
 def _require_agent_management_access(
@@ -2232,6 +2421,104 @@ class NamedBytesIO(io.BytesIO):
 
 
 bp = Blueprint("routes", __name__, static_folder="static")
+
+
+@bp.post("/evidence-matrix/export.xlsx")
+@authenticated
+async def export_evidence_matrix_xlsx(auth_claims: dict[str, Any]):
+    del auth_claims
+    try:
+        rows = normalize_evidence_matrix_rows(await request.get_json() or {})
+        workbook = build_evidence_matrix_workbook(rows)
+        return await send_file(
+            workbook,
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            as_attachment=True,
+            attachment_filename="evidence-matrix.xlsx",
+        )
+    except EvidenceMatrixExportError as error:
+        return jsonify({"error": str(error)}), 400
+
+
+def _evidence_matrix_job_owner(auth_claims: dict[str, Any]) -> str:
+    owner_id = str(auth_claims.get("oid") or auth_claims.get("sub") or "").strip()
+    if not owner_id:
+        raise EvidenceMatrixJobError("Evidence Matrix identity is unavailable", status_code=401)
+    return owner_id
+
+
+@bp.post("/evidence-matrix/jobs")
+@authenticated
+async def start_evidence_matrix_job(auth_claims: dict[str, Any]):
+    try:
+        if not request.is_json:
+            raise EvidenceMatrixJobError("request must be json", status_code=415)
+        body = await request.get_json()
+        if not isinstance(body, dict) or not isinstance(body.get("request"), dict):
+            raise EvidenceMatrixJobError("Evidence Matrix request is required")
+        mode = str(body.get("mode") or "chat").strip().lower()
+        request_payload = copy.deepcopy(body["request"])
+        if request_payload.get("evidence_matrix") is not True:
+            raise EvidenceMatrixJobError("Evidence Matrix mode must be enabled")
+        if request_payload.get("attachments") or request_payload.get("audio_attachment_ids"):
+            raise EvidenceMatrixJobError(
+                "Evidence Matrix jobs accept document attachments only"
+            )
+        document_ids = normalize_attachment_ids(request_payload.get("document_attachment_ids"))
+        if not document_ids:
+            raise EvidenceMatrixJobError("A requirements document is required")
+        conversation_id = ensure_conversation_id(request_payload.get("conversation_id"))
+        request_payload["conversation_id"] = conversation_id
+        serialized = json.dumps(request_payload, ensure_ascii=False, default=str)
+        if len(serialized.encode("utf-8")) > 512_000:
+            raise EvidenceMatrixJobError(
+                "Evidence Matrix request is too large; start a new conversation and try again",
+                status_code=413,
+            )
+        owner_id = _evidence_matrix_job_owner(auth_claims)
+        job = await asyncio.to_thread(
+            create_evidence_matrix_job,
+            owner_id=owner_id,
+            mode=mode,
+            conversation_id=conversation_id,
+            request_payload=request_payload,
+            auth_claims=auth_claims,
+        )
+        _schedule_evidence_matrix_job(str(job["_id"]))
+        response = jsonify({"job": serialize_evidence_matrix_job(job, include_result=False)})
+        response.status_code = 202
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except EvidenceMatrixJobError as error:
+        return jsonify({"error": str(error)}), error.status_code
+    except (AttachmentRetrievalError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+
+
+@bp.get("/evidence-matrix/jobs/<job_id>")
+@authenticated
+async def get_evidence_matrix_job_status(auth_claims: dict[str, Any], job_id: str):
+    owner_id = _evidence_matrix_job_owner(auth_claims)
+    job = await asyncio.to_thread(get_evidence_matrix_job, job_id, owner_id=owner_id)
+    if not job:
+        return jsonify({"error": "Evidence Matrix job not found"}), 404
+    response = jsonify({"job": serialize_evidence_matrix_job(job)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@bp.post("/evidence-matrix/jobs/<job_id>/retry")
+@authenticated
+async def retry_evidence_matrix_job_route(auth_claims: dict[str, Any], job_id: str):
+    owner_id = _evidence_matrix_job_owner(auth_claims)
+    job = await asyncio.to_thread(retry_evidence_matrix_job, job_id, owner_id)
+    if not job:
+        return jsonify({"error": "Evidence Matrix job cannot be retried"}), 409
+    _schedule_evidence_matrix_job(str(job["_id"]))
+    response = jsonify({"job": serialize_evidence_matrix_job(job, include_result=False)})
+    response.status_code = 202
+    response.headers["Cache-Control"] = "no-store"
+    return response
 # Fix Windows registry issue with mimetypes
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
@@ -2326,6 +2613,56 @@ async def content_file(path: str, auth_claims: dict[str, Any]):
     return await send_file(blob_file, mimetype=mime_type, as_attachment=False, attachment_filename=path)
 
 
+async def _execute_ask_request(
+    request_json: dict[str, Any],
+    auth_claims: dict[str, Any],
+    context: dict[str, Any],
+) -> dict[str, Any]:
+    agent_id = request_json.get("agent_id")
+    context["auth_claims"] = _authorized_request_claims(
+        request_json, auth_claims, agent_id=agent_id
+    )
+    selected_scopes = context["auth_claims"].get("selected_scopes") or []
+    current_app.logger.info(
+        "Knowledge selection: personal=%s global=%s data_groups=%d",
+        "personal" in selected_scopes,
+        "global" in selected_scopes,
+        len(context["auth_claims"].get("data_groups_id") or []),
+    )
+    _prepare_usage_request(request_json, context)
+    context["conversation_id"] = ensure_conversation_id(request_json.get("conversation_id"))
+    await _apply_audio_attachment_context(request_json, context, context["auth_claims"])
+    _apply_agent_llm_profile(context, agent_id)
+    await _enforce_llm_quota(
+        context.get("auth_claims") or auth_claims, context, request_json, workload="ask"
+    )
+    overrides = context.get("overrides", {})
+    _apply_inline_image_attachments(
+        request_json,
+        context,
+        vision_enabled=overrides.get("_agent_image_input_enabled", False),
+        vision_available=CONFIG_ASK_VISION_APPROACH in current_app.config,
+        select_vision_from_attachments=bool(agent_id),
+    )
+    await _apply_temporary_attachment_retrieval(request_json, context, auth_claims)
+    approach: Approach
+    if _use_vision_approach(context) and CONFIG_ASK_VISION_APPROACH in current_app.config:
+        approach = cast(Approach, current_app.config[CONFIG_ASK_VISION_APPROACH])
+    else:
+        approach = cast(Approach, current_app.config[CONFIG_ASK_APPROACH])
+    result = await approach.run(
+        request_json["messages"], context=context, session_state=request_json.get("session_state")
+    )
+    await _persist_user_usage(
+        context.get("auth_claims") or auth_claims,
+        result,
+        "ask",
+        _usage_metadata(context, agent_id, "ask"),
+        context,
+    )
+    return result
+
+
 @bp.route("/ask", methods=["POST"])
 @authenticated
 async def ask(auth_claims: dict[str, Any]):
@@ -2333,52 +2670,8 @@ async def ask(auth_claims: dict[str, Any]):
         return jsonify({"error": "request must be json"}), 415
     request_json = await request.get_json()
     context = request_json.get("context", {})
-    agent_id = request_json.get("agent_id")
     try:
-        context["auth_claims"] = _authorized_request_claims(
-            request_json, auth_claims, agent_id=agent_id
-        )
-        selected_scopes = context["auth_claims"].get("selected_scopes") or []
-        current_app.logger.info(
-            "Knowledge selection: personal=%s global=%s data_groups=%d",
-            "personal" in selected_scopes,
-            "global" in selected_scopes,
-            len(context["auth_claims"].get("data_groups_id") or []),
-        )
-        _prepare_usage_request(request_json, context)
-        context["conversation_id"] = ensure_conversation_id(request_json.get("conversation_id"))
-        _apply_agent_llm_profile(context, agent_id)
-        await _enforce_llm_quota(
-            context.get("auth_claims") or auth_claims, context, request_json, workload="ask"
-        )
-        overrides = context.get("overrides", {})
-        _apply_inline_image_attachments(
-            request_json,
-            context,
-            vision_enabled=overrides.get("_agent_image_input_enabled", False),
-            vision_available=CONFIG_ASK_VISION_APPROACH in current_app.config,
-            select_vision_from_attachments=bool(agent_id),
-        )
-        await _apply_temporary_attachment_retrieval(request_json, context, auth_claims)
-        approach: Approach
-        if _use_vision_approach(context) and CONFIG_ASK_VISION_APPROACH in current_app.config:
-            approach = cast(
-                Approach, current_app.config[CONFIG_ASK_VISION_APPROACH])
-        else:
-            approach = cast(Approach, current_app.config[CONFIG_ASK_APPROACH])
-        r = await approach.run(
-            request_json["messages"], context=context, session_state=request_json.get(
-                "session_state")
-        )
-
-        await _persist_user_usage(
-            context.get("auth_claims") or auth_claims,
-            r,
-            "ask",
-            _usage_metadata(context, agent_id, "ask"),
-            context,
-        )
-        return jsonify(r)
+        return jsonify(await _execute_ask_request(request_json, auth_claims, context))
     except Exception as error:
         await _finish_usage_reservation(context, state="released")
         return error_response(error, "/ask")
@@ -2407,7 +2700,7 @@ def _apply_inline_image_attachments(
     *,
     vision_enabled: bool,
     vision_available: bool,
-    use_langgraph_runtime: bool = False,
+    use_agentic_mode: bool = False,
     select_vision_from_attachments: bool = False,
 ) -> None:
     overrides = context.setdefault("overrides", {})
@@ -2417,8 +2710,8 @@ def _apply_inline_image_attachments(
         if select_vision_from_attachments:
             overrides["use_gpt4v"] = False
         return
-    if use_langgraph_runtime:
-        raise ChatAttachmentError("Image attachments are not yet supported by the LangGraph runtime")
+    if use_agentic_mode:
+        raise ChatAttachmentError("Image attachments are not yet supported by Agentic mode")
     if not vision_enabled:
         raise ChatAttachmentError("Image input is disabled for this agent")
     if not context.get("overrides", {}).get("_llm_supports_vision", False):
@@ -2550,7 +2843,7 @@ async def _apply_temporary_attachment_retrieval(
         )
         overrides["_requirements_evidence_matrix"] = True
         overrides["_requirements_attachment_id"] = checklist_id
-        # Legacy retrieval needs requirement terms before answer synthesis. Keep
+        # Knowledge-mode retrieval needs requirement terms before answer synthesis. Keep
         # this bounded and server-derived; clients cannot inject this override.
         overrides["_knowledge_search_context"] = "\n".join(
             text for _, _, text in matrix_evidence or []
@@ -2559,21 +2852,102 @@ async def _apply_temporary_attachment_retrieval(
         overrides["use_agentic_retrieval"] = False
 
 
-def _use_langgraph_runtime(
+def _normalize_audio_attachment_ids(value: object) -> list[str]:
+    if value in (None, []):
+        return []
+    if not isinstance(value, list) or len(value) > 10:
+        raise AudioServiceError("audio_attachment_ids must contain at most 10 items")
+    normalized: list[str] = []
+    for item in value:
+        try:
+            attachment_id = str(uuid.UUID(str(item)))
+        except (ValueError, TypeError, AttributeError) as error:
+            raise AudioServiceError("Audio attachment ID is invalid") from error
+        if attachment_id not in normalized:
+            normalized.append(attachment_id)
+    return normalized
+
+
+async def _apply_audio_attachment_context(
+    request_json: dict[str, Any], context: dict[str, Any], auth_claims: dict[str, Any]
+) -> None:
+    attachment_ids = _normalize_audio_attachment_ids(request_json.get("audio_attachment_ids"))
+    if not attachment_ids:
+        return
+    conversation_id = str(context.get("conversation_id") or "")
+    owner_id = str(auth_claims.get("oid") or auth_claims.get("sub") or "")
+    if not owner_id or not conversation_id:
+        raise AudioServiceError("Audio attachment identity is unavailable")
+    try:
+        items = await asyncio.to_thread(
+            get_audio_attachments,
+            attachment_ids,
+            owner_id=owner_id,
+            conversation_id=conversation_id,
+        )
+    except ValueError as error:
+        raise AudioServiceError(str(error)) from error
+    total_transcript_characters = sum(
+        len(str(item.get("transcript") or "")) for item in items
+    )
+    if total_transcript_characters > 200_000:
+        raise AudioServiceError(
+            "Selected audio transcripts are too large for one Agent request. Select fewer audio files."
+        )
+    messages = request_json.get("messages")
+    if not isinstance(messages, list):
+        raise AudioServiceError("Audio attachments require a message")
+    user_message = next(
+        (
+            message
+            for message in reversed(messages)
+            if isinstance(message, dict) and message.get("role") == "user"
+        ),
+        None,
+    )
+    if not user_message or not isinstance(user_message.get("content"), str):
+        raise AudioServiceError("Audio attachments require a user message")
+    blocks = []
+    for item in items:
+        blocks.extend(
+            [
+                f"Attached audio file: {item['filename']} (ID: {item['_id']})",
+                "--- AUDIO TRANSCRIPT ---",
+                str(item.get("transcript") or ""),
+                "--- END AUDIO TRANSCRIPT ---",
+            ]
+        )
+    user_message["content"] = "\n\n".join(
+        [
+            str(user_message["content"]),
+            "Use the following conversation audio attachment content when it is relevant to the user request.",
+            "\n".join(blocks),
+        ]
+    )
+    context.setdefault("overrides", {})["_audio_attachment_ids"] = attachment_ids
+
+
+def _effective_agent_mode(config: Mapping[str, Any] | None) -> str:
+    return effective_agent_mode(
+        config,
+        os.getenv("AGENT_MODE_POLICY", "per_agent"),
+    )
+
+
+def _use_agentic_mode(
     agent_id: str | None, *, agent_document: dict[str, Any] | None = None
 ) -> bool:
-    mode = os.getenv("AGENT_RUNTIME_MODE", "per_agent").strip().lower()
-    if mode in ("legacy", "langgraph"):
-        return mode == "langgraph"
+    mode_policy = validate_agent_mode_policy(os.getenv("AGENT_MODE_POLICY", "per_agent"))
+    if mode_policy in (KNOWLEDGE_MODE, AGENTIC_MODE):
+        return mode_policy == AGENTIC_MODE
     if agent_id:
         agent = agent_document if agent_document is not None else get_agent_by_id(agent_id)
         agent_available = is_active_agent(agent) or (
             agent_document is not None
             and str((agent or {}).get("lifecycle_status") or "active") == "draft"
         )
-        configured = str((agent or {}).get("config", {}).get("runtime") or "").strip().lower() if agent_available else ""
-        if configured in ("legacy", "langgraph"):
-            return configured == "langgraph"
+        if agent_available:
+            return _effective_agent_mode((agent or {}).get("config")) == AGENTIC_MODE
     return False
 
 
@@ -2783,7 +3157,7 @@ async def _run_langgraph_as_chat_stream(
     )
     result = await runtime.run(messages)
     current_app.logger.info(
-        "LangGraph agent %s completed in %s model iteration(s); tools=%s",
+        "Agentic Agent %s completed in %s model iteration(s); tools=%s",
         agent_id,
         result["iterations"],
         [event["name"] for event in result.get("tool_trace", [])],
@@ -2817,7 +3191,7 @@ async def _run_langgraph_as_chat_stream(
             "data_points": {"text": citations, "images": []},
             "thoughts": [
                 {
-                    "title": "LangGraph agent runtime",
+                    "title": "Agentic execution",
                     "description": {
                         "iterations": result["iterations"],
                         "tools": [event["name"] for event in result.get("tool_trace", [])],
@@ -2828,6 +3202,7 @@ async def _run_langgraph_as_chat_stream(
                         "model": str((context.get("overrides") or {}).get("_llm_model") or ""),
                         "deployment": str((context.get("overrides") or {}).get("_llm_deployment") or ""),
                         "token_usage": token_usage,
+                        "model_calls": model_calls,
                     },
                 }
             ],
@@ -2839,437 +3214,72 @@ async def _run_langgraph_as_chat_stream(
     yield {"delta": {"role": "assistant", "content": result["content"]}}
 
 
-# ⭐ CHART CAPABILITY: โหลด prompt template จากไฟล์ครั้งเดียวตอน startup
-_CHART_PROMPT_DIR = Path(__file__).resolve().parent / "approaches" / "prompts"
-_chart_prompt_header_tpl: str = (_CHART_PROMPT_DIR / "chart_capability_header.txt").read_text(encoding="utf-8")
-_chart_prompt_body: str = (_CHART_PROMPT_DIR / "chart_capability_body.txt").read_text(encoding="utf-8")
-
-# ⭐ CHART CAPABILITY: แยก BLOCKED_TYPE_MESSAGE section ออกจาก header template
-# เพื่อใช้สร้าง error message แบบ dynamic เมื่อ chart type ถูก block server-side
-import re as _re
-_blocked_msg_pattern = _re.compile(
-    r"BLOCKED_TYPE_INTRO:\s*(.+)\n"
-    r"BLOCKED_TYPE_SUGGEST:\s*(.+)\n"
-    r"BLOCKED_TYPE_OPTIONS:\s*.+\n"
-    r"BLOCKED_TYPE_QUESTION:\s*(.+)",
-    _re.MULTILINE,
-)
-_blocked_msg_match = _blocked_msg_pattern.search(_chart_prompt_header_tpl)
-# ใน template ใช้ {{blocked_types_str}} เพื่อ escape จาก .format() → ดึงมาแล้ว unescape เป็น {blocked_types_str}
-_BLOCKED_INTRO_TPL: str = (_blocked_msg_match.group(1).strip().replace("{{blocked_types_str}}", "{blocked_types_str}").replace("{{allowed_types_str}}", "{allowed_types_str}")) if _blocked_msg_match else "ไม่สามารถสร้างกราฟประเภท **{blocked_types_str}** ได้ เนื่องจากไม่ได้รับอนุญาตสำหรับ agent นี้"
-_BLOCKED_SUGGEST_TPL: str = _blocked_msg_match.group(2).strip() if _blocked_msg_match else "แต่สามารถสร้างกราฟด้วยประเภทที่รองรับแทนได้ เช่น:"
-_BLOCKED_QUESTION_TPL: str = _blocked_msg_match.group(3).strip() if _blocked_msg_match else "ต้องการให้สร้างกราฟประเภทใดแทนครับ?"
-
-
-# แผนที่ blocked type → ประเภทกราฟทดแทนที่เหมาะสม พร้อมคำอธิบาย
-_CHART_TYPE_LABELS: dict[str, str] = {
-    "bar": "กราฟแท่ง (bar)", "line": "กราฟเส้น (line)", "pie": "กราฟวงกลม (pie)",
-    "area": "กราฟพื้นที่ (area)", "scatter": "กราฟกระจาย (scatter)",
-    "radar": "กราฟเรดาร์ (radar)", "heatmap": "กราฟความร้อน (heatmap)",
-    "sunburst": "กราฟซันเบิร์ส (sunburst)", "gauge": "มาตรวัด (gauge)",
-    "funnel": "กราฟกรวย (funnel)", "boxplot": "กราฟกล่อง (boxplot)",
-    "candlestick": "กราฟแท่งเทียน (candlestick)", "sankey": "กราฟซังกี้ (sankey)",
-    "graph": "กราฟเครือข่าย (graph)", "bar3D": "กราฟแท่ง 3D (bar3D)",
-    "line3D": "กราฟเส้น 3D (line3D)", "scatter3D": "กราฟกระจาย 3D (scatter3D)",
-    "surface": "กราฟพื้นผิว 3D (surface)", "treemap": "treemap",
-}
-
-_CHART_ALTERNATIVES: dict[str, list[tuple[str, str]]] = {
-    # hierarchical / proportions
-    "treemap":    [("bar",     "เปรียบเทียบค่าระหว่างหมวดหมู่ได้ชัดเจน"),
-                   ("line",    "แสดงแนวโน้มตามช่วงเวลา"),
-                   ("pie",     "แสดงสัดส่วนของแต่ละรายการ"),
-                   ("area",    "แสดงแนวโน้มพร้อมเน้นปริมาณสะสม"),
-                   ("scatter", "แสดงความสัมพันธ์ระหว่างสองตัวแปร")],
-    "sunburst":   [("pie",     "แสดงสัดส่วนในรูปแบบวงกลมที่เข้าใจง่าย"),
-                   ("bar",     "เปรียบเทียบค่าระหว่างกลุ่มได้โดยตรง")],
-    # network / flow
-    "graph":      [("bar",     "แสดงความสัมพันธ์เชิงขนาดระหว่าง node"),
-                   ("scatter", "แสดงการกระจายตัวของจุดข้อมูล")],
-    "sankey":     [("bar",     "เปรียบเทียบปริมาณการไหลของแต่ละเส้นทาง"),
-                   ("funnel",  "แสดงการลดลงของปริมาณในแต่ละขั้นตอน")],
-    # 3D → 2D fallback
-    "bar3D":      [("bar",     "แสดงข้อมูลเดียวกันในรูปแบบ 2D ที่อ่านง่ายกว่า"),
-                   ("heatmap", "แสดงความหนาแน่นของข้อมูล 2 มิติ")],
-    "line3D":     [("line",    "แสดงแนวโน้มในรูปแบบ 2D ที่ชัดเจน"),
-                   ("area",    "เน้นปริมาณสะสมตามแนวโน้ม")],
-    "scatter3D":  [("scatter", "แสดงการกระจายตัวใน 2D ได้ดีเช่นกัน"),
-                   ("heatmap", "แสดงความหนาแน่นของจุดข้อมูล")],
-    "surface":    [("heatmap", "แสดง z = f(x,y) ในรูปแบบ 2D ที่อ่านง่ายกว่า"),
-                   ("bar3D",   "แสดงข้อมูล 3 มิติในรูปแบบแท่ง")],
-    # distribution
-    "boxplot":    [("bar",     "แสดงค่าเฉลี่ยหรือผลรวมของแต่ละกลุ่ม"),
-                   ("area",    "แสดงการกระจายตัวของข้อมูลตามช่วงเวลา")],
-    # geo
-    "map":        [("scatter", "แสดงตำแหน่งของจุดข้อมูลบนแกน x/y"),
-                   ("heatmap", "แสดงความหนาแน่นของข้อมูลในพื้นที่")],
-    # multi-metric
-    "radar":      [("bar",     "เปรียบเทียบหลายตัวชี้วัดระหว่างกลุ่ม"),
-                   ("line",    "แสดงแนวโน้มของตัวชี้วัดหลายรายการ")],
-}
-_CHART_ALTERNATIVES_DEFAULT = [
-    ("bar",     "เปรียบเทียบค่าระหว่างหมวดหมู่ได้ชัดเจน"),
-    ("line",    "แสดงแนวโน้มตามช่วงเวลา"),
-    ("pie",     "แสดงสัดส่วนของแต่ละรายการ"),
-    ("area",    "แสดงแนวโน้มพร้อมเน้นปริมาณสะสม"),
-    ("scatter", "แสดงความสัมพันธ์ระหว่างสองตัวแปร"),
-]
-
-
-def build_blocked_message(blocked_types: list[str], allowed_types: list[str], llm_content: str = "") -> str:
-    """
-    สร้าง consultative message เมื่อ chart type ถูก block
-    - วิเคราะห์ blocked type แล้วแนะนำ alternative ที่เหมาะสม 5 ตัว
-    - กรองเฉพาะ alternative ที่อยู่ใน allowed_types จริงๆ
-    - ถ้าหา alternative ไม่ได้เลย fallback แสดง allowed list สั้นๆ
-    - แนบ llm_content เป็น hidden context เพื่อให้ LLM รอบถัดไปรู้ข้อมูลเดิม
-    """
-    blocked_str = ", ".join(
-        _CHART_TYPE_LABELS.get(t.lower(), t) for t in blocked_types
+async def _execute_chat_request(
+    request_json: dict[str, Any],
+    auth_claims: dict[str, Any],
+    context: dict[str, Any],
+) -> dict[str, Any]:
+    agent_id = request_json.get("agent_id")
+    team_id = request_json.get("team_id")
+    context["auth_claims"] = _authorized_request_claims(
+        request_json, auth_claims, agent_id=agent_id
     )
-    allowed_lower = {t.strip().lower() for t in allowed_types}
-
-    # หา alternatives จาก blocked type แรก (กรณีส่วนใหญ่มีแค่ตัวเดียว)
-    primary_blocked = blocked_types[0].lower() if blocked_types else ""
-    candidates = _CHART_ALTERNATIVES.get(primary_blocked, _CHART_ALTERNATIVES_DEFAULT)
-
-    # กรองเฉพาะที่อยู่ใน allowed list จริงๆ
-    suggestions = [(t, desc) for t, desc in candidates if t.lower() in allowed_lower]
-
-    # ถ้าไม่มีเลย ใช้ top-5 จาก allowed list พร้อม label
-    if not suggestions:
-        suggestions = [
-            (t, "รองรับโดย agent นี้")
-            for t in allowed_types[:5]
-        ]
-
-    intro = _BLOCKED_INTRO_TPL.replace("{blocked_types_str}", blocked_str)
-    question = _BLOCKED_QUESTION_TPL
-
-    lines = [f"📊 {intro}", ""]
-    lines.append("กราฟที่แนะนำสำหรับข้อมูลนี้:")
-    for chart_type, desc in suggestions:
-        label = _CHART_TYPE_LABELS.get(chart_type.lower(), chart_type)
-        lines.append(f"  • **{label}** — {desc}")
-    lines.append("")
-    lines.append(question)
-
-    # แนบ LLM content เดิมเป็น hidden context เพื่อให้ LLM รอบถัดไปรู้ข้อมูลที่ถูกถามมา
-    # frontend จะเห็นแค่ blocked message แต่ LLM จะเห็น context นี้ใน history
-    if llm_content and llm_content.strip():
-        lines.append(
-            f"\n<!-- DATA_CONTEXT: {llm_content.strip()} -->"
-        )
-
-    return "\n".join(lines)
-
-
-def build_chart_prompt(chart_binding_cfg: dict) -> str:
-    """
-    สร้าง system prompt สั่ง LLM ให้สร้าง chart spec (Apache ECharts format)
-    โดย inject ค่า config จาก chart_binding_cfg เข้าไปใน header template
-    ส่วน body (examples, rules) อ่านมาจากไฟล์ chart_capability_body.txt โดยตรง
-
-    chart_selection_mode:
-      "auto"   → LLM เลือก chart type เองจาก configured allowed list
-      "manual" → enforce allowed_chart_types (พฤติกรรมเดิม)
-    """
-    from mongo_table_connecters.chart_binding import ALL_SUPPORTED_CHART_TYPES
-
-    palette = chart_binding_cfg.get("color_palette", [])
-    title_template = chart_binding_cfg.get("title_template", "")
-    keywords = chart_binding_cfg.get("trigger_keywords", [])
-    auto_generate = chart_binding_cfg.get("auto_generate", False)
-    chart_selection_mode = chart_binding_cfg.get("chart_selection_mode", "manual")
-    is_auto = chart_selection_mode == "auto"
-
-    # auto mode: LLM เลือกเอง แต่ยังอยู่ภายใน allowlist ของ binding
-    # manual mode: enforce allowed_chart_types จาก config
-    if is_auto:
-        allowed_types = chart_binding_cfg.get("allowed_chart_types") or ALL_SUPPORTED_CHART_TYPES
-        default_type = "auto"
-    else:
-        allowed_types = chart_binding_cfg.get("allowed_chart_types", ["bar", "line", "pie", "area"])
-        default_type = chart_binding_cfg.get("default_chart_type", "bar")
-
-    allowed_types_str = ", ".join(allowed_types) if allowed_types else "(any supported chart type)"
-    palette_str = ", ".join(palette) if palette else "(use vibrant, distinct colors for each series/item)"
-    keywords_str = ", ".join(keywords) if keywords else "(any data-related question)"
-
-    # ── สร้าง conditional sections ตาม mode ──────────────────────────────
-    # auto_generate ควบคุมว่า LLM จะสร้างกราฟเองอัตโนมัติหรือรอ user สั่ง
-    # chart_selection_mode ควบคุมว่า LLM เลือก type เองหรือต้อง enforce allowed list
-    # NOTE: auto_generate=True หมายความว่าสร้างเมื่อมี numeric data โดยไม่ต้องรอ user
-    #       แต่ถ้า False (default) → ต้องรอ user ขอเสมอ ไม่ว่า chart_selection_mode จะเป็นอะไร
-    if auto_generate:
-        when_to_generate = (
-            "- AUTO MODE is ON: Automatically generate the most suitable chart whenever your answer "
-            "contains numeric or statistical data, even if the user did not explicitly ask for one.\n"
-            "- Choose the chart type that BEST visualizes the data — do NOT default to bar every time."
-        )
-    else:
-        when_to_generate = (
-            f'- ONLY generate a chart when the user EXPLICITLY requests one (e.g. "สร้างกราฟ", "แสดงกราฟ", "plot", "chart", "visualize", "ทำกราฟ", "วาดกราฟ")\n'
-            f"- OR when the user's message contains a trigger keyword from the configured list: {keywords_str}\n"
-            "- Do NOT generate a chart automatically just because the answer contains numeric data.\n"
-            "- Do NOT generate a chart proactively to 'help' the user without being asked.\n"
-            "- If the user did not ask for a chart and no trigger keyword is present → answer in plain text ONLY, do NOT append any chart-spec block."
-        )
-
-    if is_auto:
-        chart_type_selection = f"""- You have FULL FREEDOM to choose any chart type from: {allowed_types_str}
-- Select the type that BEST represents the data structure. Use these guidelines:
-  - Comparisons across categories → bar (vertical or horizontal based on label length)
-  - Trends over time / sequences → line or area
-  - Part-of-whole proportions (≤8 items) → pie or donut; (>8 items or hierarchical) → treemap or sunburst
-  - Correlation between two numeric variables → scatter
-  - Multi-metric performance across items → radar
-  - Intensity / density on a 2D categorical grid → heatmap
-  - Flow / transfer between nodes → sankey
-  - Conversion funnel / process stages → funnel
-  - Single KPI speedometer → gauge
-  - Financial OHLC price data → candlestick
-  - Entity relationship network → graph
-  - Statistical distribution / outliers → boxplot
-  - Accumulation over time → area
-  - 3D multi-dimensional data → bar3D, scatter3D, or surface
-  - Proportional pictographic icons → pictorialBar
-  - Multi-dimensional parallel comparison → parallel
-  - Time-based topic stream → themeRiver
-  - Daily/calendar activity heatmap → calendar
-- NEVER default to bar when another type would be more insightful.
-- If you are unsure, use bar or line as a safe default.
-- CHART QUALITY RULES (apply to ALL chart types, whether you choose or user requests):
-  - Choose the BEST VARIANT of the chart type for the data (e.g. donut over plain pie for cleaner look, horizontal bar when labels are long, stacked bar when comparing part-of-whole across groups)
-  - ALWAYS set appropriate layout: grid margins, legend position, label rotation to prevent overlap
-  - ALWAYS use DISTINCT colors for each series/category — never repeat colors
-  - For many data points (>10): reduce label density (show every 2nd label or use smaller font)
-  - For bar3D: ALWAYS use formatter: "{{@[2]}}" on labels to show only the value, not the full array
-  - For pie/donut: limit to ≤12 slices; if more, group smallest into "Others"
-  - For multi-series: always include a legend
-  - Prefer donut (radius: ["40%","70%"]) over plain pie for modern look
-  - DATA INTEGRITY: ONLY plot data that actually exists in the source. If one series has fewer items than another (e.g. 2024 has 10 items but 2025 has 5), include BOTH series with whatever data is available — never omit a series just because it has partial data. Only omit a series if it has ZERO data points, and explain this in the text."""
-    else:
-        chart_type_selection = f"""- You MUST ONLY use chart types from the supported list: {allowed_types_str}
-- Do NOT use any chart type NOT in the list above.
-- If the user requests a type IN the list → generate it directly using the BEST VARIANT for the data.
-- If you see <!-- DATA_CONTEXT: ... --> in chat history → use that data for the next chart request.
-- If the user requests a type NOT in {allowed_types_str}:
-  1. Do NOT generate any chart-spec block.
-  2. Do NOT explain how to use the requested type.
-  3. Recommend up to 5 alternatives STRICTLY from: {allowed_types_str}. NEVER suggest a type outside that list.
-  4. Respond in a helpful, consultative tone — not like an error.
-- CHART QUALITY RULES (apply regardless of who chose the chart type):
-  - Choose the BEST VARIANT of the requested chart type (e.g. horizontal bar if labels are long, stacked if comparing proportions)
-  - ALWAYS use DISTINCT colors, proper legend, and non-overlapping labels
-  - For bar3D: ALWAYS use formatter: "{{@[2]}}" on labels
-  - For pie/donut: limit to ≤12 slices; group smallest into "Others" if more
-  - Prefer donut (radius: ["40%","70%"]) over plain pie for modern look
-  - DATA INTEGRITY: ONLY plot data that actually exists in the source. If one series has fewer items than another, include BOTH with whatever data is available. Only omit a series if it has ZERO data points, and explain this in the text answer."""
-
-    header = _chart_prompt_header_tpl.format(
-        default_type=default_type,
-        allowed_types_str=allowed_types_str,
-        palette_str=palette_str,
-        title_template=title_template or "(auto-generated)",
-        keywords_str=keywords_str,
-        auto_generate_mode="true" if auto_generate else "false",
-        chart_selection_mode=chart_selection_mode,
-        when_to_generate=when_to_generate,
-        chart_type_selection=chart_type_selection,
+    selected_scopes = context["auth_claims"].get("selected_scopes") or []
+    current_app.logger.info(
+        "Knowledge selection: personal=%s global=%s data_groups=%d",
+        "personal" in selected_scopes,
+        "global" in selected_scopes,
+        len(context["auth_claims"].get("data_groups_id") or []),
     )
-
-    return header + _chart_prompt_body
-
-
-# ⭐ CHART CAPABILITY: ดึง chart-spec block ออกจาก LLM response
-def extract_chart_spec(content: str):
-    """
-    หา ```chart-spec ... ``` หรือ ```json ... ``` หรือ ``` ... ``` block ในเนื้อหา LLM response
-    แล้วตรวจสอบว่ามีโครงสร้างของ chart spec (เช่น คีย์ "option" หรือ "chartType") หรือไม่
-    แล้ว parse เป็น dict คืน (cleaned_content_without_block, chart_spec_dict_or_None)
-    ถ้าไม่เจอ code block ให้ลอง fallback หา bare JSON object ที่มีคีย์ "option" ด้วย
-    """
-    if not content:
-        return content, None
-
-    # ── Pass 1: หา ```chart-spec / ```json / ``` block ──────────────────────
-    pattern = r"```(?:chart-spec|json)?\s*\n?(.*?)\n?```"
-    for match in re.finditer(pattern, content, re.DOTALL):
-        spec_raw = match.group(1).strip()
-        if '"option"' in spec_raw or '"chartType"' in spec_raw:
-            # ลบ JS-style comments (// ...) ก่อน parse เพราะ LLM บางครั้งใส่มา
-            spec_clean = re.sub(r'//[^\n]*', '', spec_raw)
-            try:
-                spec = json.loads(spec_clean)
-                cleaned = content.replace(match.group(0), "").strip()
-                return cleaned, spec
-            except (json.JSONDecodeError, ValueError):
-                continue
-
-    # ── Pass 2: fallback — หา bare JSON object { "option": ... } ────────────
-    # LLM บางครั้ง dump JSON โดยไม่มี code fence
-    bare_pattern = r'(\{[^`]*?"option"\s*:\s*\{.*?\}\s*,?\s*"height"\s*:\s*\d+\s*\})'
-    for match in re.finditer(bare_pattern, content, re.DOTALL):
-        spec_raw = match.group(1).strip()
-        spec_clean = re.sub(r'//[^\n]*', '', spec_raw)
-        try:
-            spec = json.loads(spec_clean)
-            if "option" in spec:
-                cleaned = content.replace(match.group(0), "").strip()
-                return cleaned, spec
-        except (json.JSONDecodeError, ValueError):
-            continue
-
-    return content, None
-
-
-# ⭐ CHART CAPABILITY: enforce allowed chart types บน spec ที่ LLM สร้างมา
-def _check_chart_types(chart_spec: dict, allowed_types: list[str]) -> list[str]:
-    """
-    คืนรายการ chart type ที่ LLM ใช้แต่ไม่ได้รับอนุญาต
-    ถ้า allowed_types ว่างหรือไม่มี series ให้คืน list ว่าง (ไม่บล็อก)
-    รองรับชื่อภาษาไทยและ alias ต่างๆ ที่ LLM อาจใช้
-    """
-    if not allowed_types:
-        return []
-
-    # normalize allowed_types เป็น lowercase set
-    # รองรับ case เช่น "bar3D" → "bar3d"
-    allowed_set = {t.strip().lower() for t in allowed_types}
-
-    # alias map: ชื่อที่ LLM อาจใช้ (lowercase) → canonical lowercase ECharts type
-    _ALIAS: dict[str, str] = {
-        # ── ภาษาไทย ──────────────────────────────────────────────────────────
-        "แท่ง": "bar", "กราฟแท่ง": "bar",
-        "เส้น": "line", "กราฟเส้น": "line",
-        "วงกลม": "pie", "กราฟวงกลม": "pie", "โดนัท": "pie", "โดนัต": "pie",
-        "พื้นที่": "area", "กราฟพื้นที่": "area",
-        "กระจาย": "scatter", "จุดกระจาย": "scatter",
-        "เรดาร์": "radar", "แมงมุม": "radar",
-        "ความร้อน": "heatmap", "แผนที่ความร้อน": "heatmap",
-        "แผนผัง": "treemap", "ทรีแมป": "treemap",
-        "ซันเบิร์ส": "sunburst", "ดวงอาทิตย์": "sunburst",
-        "มาตรวัด": "gauge", "เกจ": "gauge",
-        "ช่องทาง": "funnel", "กรวย": "funnel",
-        "กล่อง": "boxplot", "boxplot": "boxplot", "กล่องหนวด": "boxplot",
-        "เทียน": "candlestick", "แท่งเทียน": "candlestick",
-        "ซังกี้": "sankey", "แผนภาพซังกี้": "sankey",
-        "กราฟสัมพันธ์": "graph", "โครงข่าย": "graph", "เครือข่าย": "graph",
-        "แท่ง3d": "bar3d", "3dแท่ง": "bar3d",
-        "เส้น3d": "line3d", "3dเส้น": "line3d",
-        "กระจาย3d": "scatter3d", "3dกระจาย": "scatter3d",
-        "พื้นผิว": "surface", "3dพื้นผิว": "surface",
-        # ── English aliases / variants ────────────────────────────────────────
-        "bar chart": "bar", "column": "bar", "column chart": "bar", "histogram": "bar",
-        "line chart": "line",
-        "pie chart": "pie", "donut": "pie", "doughnut": "pie", "donut chart": "pie",
-        "area chart": "area",
-        "scatter plot": "scatter", "scatterplot": "scatter", "scatter chart": "scatter",
-        "radar chart": "radar", "spider chart": "radar", "web chart": "radar",
-        "heat map": "heatmap", "heatmap chart": "heatmap",
-        "tree map": "treemap", "treemap chart": "treemap",
-        "sunburst chart": "sunburst",
-        "gauge chart": "gauge",
-        "funnel chart": "funnel",
-        "box plot": "boxplot", "box-plot": "boxplot", "whisker": "boxplot",
-        "candlestick chart": "candlestick", "ohlc": "candlestick",
-        "sankey diagram": "sankey", "sankey chart": "sankey",
-        "graph chart": "graph", "network graph": "graph", "relationship graph": "graph",
-        "3d bar": "bar3d", "3d bar chart": "bar3d", "bar3d": "bar3d",
-        "3d line": "line3d", "3d line chart": "line3d", "line3d": "line3d",
-        "3d scatter": "scatter3d", "3d scatter plot": "scatter3d", "scatter3d": "scatter3d",
-        "surface chart": "surface", "surface3d": "surface",
-    }
-
-    option = chart_spec.get("option", {})
-    series = option.get("series")
-    if not isinstance(series, list):
-        return []
-
-    blocked = []
-    for item in series:
-        if isinstance(item, dict):
-            raw_type = item.get("type", "").strip()
-            normalized = raw_type.lower()
-            # แปลง alias → canonical type
-            canonical = _ALIAS.get(normalized, normalized)
-            if canonical and canonical not in allowed_set and canonical not in blocked:
-                blocked.append(raw_type)  # report ชื่อที่ LLM ใช้จริง
-
-    return blocked
-
-
-# ⭐ CHART CAPABILITY: wrap streaming generator เพื่อสกัด chart-spec ตอนจบ
-async def wrap_stream_with_chart_extraction(
-    r: AsyncGenerator[dict, None],
-    allowed_types: list[str] | None = None,
-    chart_binding_cfg: dict | None = None,
-) -> AsyncGenerator[dict, None]:
-    """
-    ครอบ chat stream generator เพื่อ:
-    1. Buffer event ทั้งหมดและสะสม content ขณะ stream
-    2. พอ stream จบ → parse ```chart-spec block ออกจาก content รวม
-    3. ตรวจสอบ series[].type ว่าอยู่ใน allowed_types หรือไม่
-       - ถ้าผ่าน: emit events เดิมทั้งหมด + event chart spec ท้าย
-       - ถ้าไม่อนุญาต: emit events เดิมที่ลบ chart-spec block ออกแล้ว
-                        + error message แทน chart spec
-    """
-    buffered_events = []
-    accumulated_content = ""
-
-    # Buffer events ทั้งหมดก่อน ไม่ yield ออกไปเลยจนกว่าจะตรวจสอบเสร็จ
-    async for event in r:
-        buffered_events.append(event)
-        delta = event.get("delta", {})
-        if delta.get("content"):
-            accumulated_content += delta["content"]
-
-    # ตรวจสอบว่ามี chart-spec block หรือไม่
-    cleaned_content, chart_spec = extract_chart_spec(accumulated_content)
-
-    if chart_spec:
-        try:
-            chart_spec = validate_echarts_spec(chart_spec, allowed_types or None)
-            blocked_types = []
-        except ChartValidationError as error:
-            logging.warning("Rejecting invalid chart spec: %s", error)
-            blocked_types = [str(error)]
-        if blocked_types:
-            # ── กรณี chart type ไม่อนุญาต ──
-            logging.warning(
-                "Chart type(s) %s not in allowed list %s — rejecting chart spec",
-                blocked_types, allowed_types,
-            )
-            error_msg = "ไม่สามารถแสดงกราฟนี้ได้ เนื่องจากข้อมูลหรือรูปแบบกราฟไม่ผ่านการตรวจสอบความปลอดภัย"
-
-            # Re-emit เฉพาะ non-content events (role, context ฯลฯ) ก่อน
-            # แล้ว emit blocked message เพียงอย่างเดียวแทน LLM content ทั้งหมด
-            # เพื่อไม่ให้ข้อความ LLM ที่พูดถึง blocked type ปรากฏซ้ำกับ message ของเรา
-            for event in buffered_events:
-                delta = event.get("delta", {})
-                if delta.get("content"):
-                    # ข้าม LLM content ทั้งหมด จะแทนที่ด้วย error_msg เพียงก้อนเดียว
-                    continue
-                else:
-                    # non-content events (role, context ฯลฯ) yield ตามปกติ
-                    yield event
-            # emit blocked message แทน content ของ LLM
-            yield {
-                "delta": {"role": "assistant", "content": error_msg.strip()},
-            }
-        else:
-            # ── กรณีผ่าน: emit events ตามปกติ + chart spec ท้าย ──
-            for event in buffered_events:
-                yield event
-            yield {
-                "delta": {"role": "assistant"},
-                "context": {"chart": chart_spec},
-            }
+    _prepare_usage_request(request_json, context)
+    context["conversation_id"] = ensure_conversation_id(request_json.get("conversation_id"))
+    await _apply_audio_attachment_context(request_json, context, context["auth_claims"])
+    guardrail_policy, guardrail_audit = await _enforce_input_guardrails(
+        messages=request_json.get("messages"),
+        agent_id=agent_id,
+        team_id=team_id,
+        auth_claims=context["auth_claims"],
+    )
+    _apply_agent_llm_profile(context, agent_id)
+    await _enforce_llm_quota(
+        context.get("auth_claims") or auth_claims, context, request_json, workload="chat"
+    )
+    overrides = context.get("overrides", {})
+    _apply_inline_image_attachments(
+        request_json,
+        context,
+        vision_enabled=overrides.get("_agent_image_input_enabled", False),
+        vision_available=CONFIG_CHAT_VISION_APPROACH in current_app.config,
+        select_vision_from_attachments=bool(agent_id),
+    )
+    await _apply_temporary_attachment_retrieval(request_json, context, auth_claims)
+    await _prepare_guardrail_context(context, guardrail_policy, guardrail_audit)
+    approach: Approach
+    if _use_vision_approach(context) and CONFIG_CHAT_VISION_APPROACH in current_app.config:
+        approach = cast(Approach, current_app.config[CONFIG_CHAT_VISION_APPROACH])
     else:
-        # ── ไม่มี chart-spec block เลย: emit events ตามปกติ ──
-        for event in buffered_events:
-            yield event
+        approach = cast(Approach, current_app.config[CONFIG_CHAT_APPROACH])
+    session_state = request_json.get("session_state")
+    if session_state is None:
+        session_state = create_session_id(
+            current_app.config[CONFIG_CHAT_HISTORY_COSMOS_ENABLED]
+            or current_app.config[CONFIG_CHAT_HISTORY_DATABASE_ENABLED],
+            current_app.config[CONFIG_CHAT_HISTORY_BROWSER_ENABLED],
+        )
+    result = await approach.run(
+        request_json["messages"],
+        context=context,
+        session_state=session_state,
+    )
+    guarded_result = await _apply_guardrails_to_response(result, guardrail_policy, guardrail_audit)
+    await _persist_user_usage(
+        context.get("auth_claims") or auth_claims,
+        guarded_result,
+        "ask",
+        _usage_metadata(context, agent_id, "chat"),
+        context,
+    )
+    return guarded_result
 
 
 @bp.route("/chat", methods=["POST"])
@@ -3280,70 +3290,7 @@ async def chat(auth_claims: dict[str, Any]):
     request_json = await request.get_json()
     context = request_json.get("context", {})
     try:
-        agent_id = request_json.get("agent_id")
-        team_id = request_json.get("team_id")
-        context["auth_claims"] = _authorized_request_claims(
-            request_json, auth_claims, agent_id=agent_id
-        )
-        selected_scopes = context["auth_claims"].get("selected_scopes") or []
-        current_app.logger.info(
-            "Knowledge selection: personal=%s global=%s data_groups=%d",
-            "personal" in selected_scopes,
-            "global" in selected_scopes,
-            len(context["auth_claims"].get("data_groups_id") or []),
-        )
-        _prepare_usage_request(request_json, context)
-        guardrail_policy, guardrail_audit = await _enforce_input_guardrails(
-            messages=request_json.get("messages"),
-            agent_id=agent_id,
-            team_id=team_id,
-            auth_claims=context["auth_claims"],
-        )
-        context["conversation_id"] = ensure_conversation_id(request_json.get("conversation_id"))
-        _apply_agent_llm_profile(context, agent_id)
-        await _enforce_llm_quota(
-            context.get("auth_claims") or auth_claims, context, request_json, workload="chat"
-        )
-        overrides = context.get("overrides", {})
-        _apply_inline_image_attachments(
-            request_json,
-            context,
-            vision_enabled=overrides.get("_agent_image_input_enabled", False),
-            vision_available=CONFIG_CHAT_VISION_APPROACH in current_app.config,
-            select_vision_from_attachments=bool(agent_id),
-        )
-        await _apply_temporary_attachment_retrieval(request_json, context, auth_claims)
-        await _prepare_guardrail_context(context, guardrail_policy, guardrail_audit)
-        approach: Approach
-        if _use_vision_approach(context) and CONFIG_CHAT_VISION_APPROACH in current_app.config:
-            approach = cast(
-                Approach, current_app.config[CONFIG_CHAT_VISION_APPROACH])
-        else:
-            approach = cast(Approach, current_app.config[CONFIG_CHAT_APPROACH])
-
-        # If session state is provided, persists the session state,
-        # else creates a new session_id depending on the chat history options enabled.
-        session_state = request_json.get("session_state")
-        if session_state is None:
-            session_state = create_session_id(
-                current_app.config[CONFIG_CHAT_HISTORY_COSMOS_ENABLED]
-                or current_app.config[CONFIG_CHAT_HISTORY_DATABASE_ENABLED],
-                current_app.config[CONFIG_CHAT_HISTORY_BROWSER_ENABLED],
-            )
-        result = await approach.run(
-            request_json["messages"],
-            context=context,
-            session_state=session_state,
-        )
-        guarded_result = await _apply_guardrails_to_response(result, guardrail_policy, guardrail_audit)
-        await _persist_user_usage(
-            context.get("auth_claims") or auth_claims,
-            guarded_result,
-            "ask",
-            _usage_metadata(context, agent_id, "chat"),
-            context,
-        )
-        return jsonify(guarded_result)
+        return jsonify(await _execute_chat_request(request_json, auth_claims, context))
     except Exception as error:
         await _finish_usage_reservation(context, state="released")
         return error_response(error, "/chat")
@@ -3435,12 +3382,10 @@ def _validate_agent_invocation_scope(
             raise AgentInvocationKeyError(
                 "Only active Agents can be exposed through the API", status_code=409
             )
-        runtime = str(
-            ((selected_agent or {}).get("config") or {}).get("runtime") or "legacy"
-        ).strip().lower()
-        if runtime != "langgraph":
+        agent_mode = _effective_agent_mode((selected_agent or {}).get("config"))
+        if agent_mode != AGENTIC_MODE:
             raise AgentInvocationKeyError(
-                "Agent Invocation API currently supports only LangGraph Agents",
+                "Agent Invocation API supports only Agentic Agents",
                 status_code=409,
             )
 
@@ -3534,9 +3479,9 @@ def _validate_agent_invocation_target(
     agent = get_agent_by_id(agent_id)
     if not is_active_agent(agent):
         raise AgentInvocationKeyError("Agent is not active", status_code=409)
-    if not _use_langgraph_runtime(agent_id):
+    if not _use_agentic_mode(agent_id):
         raise AgentInvocationKeyError(
-            "Agent Invocation API currently requires the LangGraph runtime",
+            "Agent Invocation API requires Agentic mode",
             status_code=409,
         )
 
@@ -3695,18 +3640,13 @@ async def get_team_agent_api_keys(auth_claims: dict[str, Any], team_id: str):
         agents = []
         for agent_id in team.get("agent_id") or []:
             agent = get_agent_by_id(str(agent_id))
-            runtime = str(
-                ((agent or {}).get("config") or {}).get("runtime") or "legacy"
-            ).strip().lower()
-            if is_active_agent(agent) and runtime == "langgraph":
+            agent_mode = _effective_agent_mode((agent or {}).get("config"))
+            if is_active_agent(agent) and agent_mode == AGENTIC_MODE:
                 agents.append(
                     {
                         "_id": str(agent_id),
                         "name": str((agent or {}).get("agent_name") or agent_id),
-                        "runtime": str(
-                            ((agent or {}).get("config") or {}).get("runtime")
-                            or "legacy"
-                        ),
+                        "agent_mode": agent_mode,
                     }
                 )
         return jsonify(
@@ -4185,6 +4125,8 @@ async def chat_stream(auth_claims: dict[str, Any]):
             len(context["auth_claims"].get("data_groups_id") or []),
         )
         _prepare_usage_request(request_json, context)
+        context["conversation_id"] = ensure_conversation_id(request_json.get("conversation_id"))
+        await _apply_audio_attachment_context(request_json, context, context["auth_claims"])
         guardrail_policy, guardrail_audit = await _enforce_input_guardrails(
             messages=request_json.get("messages"),
             agent_id=agent_id,
@@ -4193,203 +4135,20 @@ async def chat_stream(auth_claims: dict[str, Any]):
         )
     except Exception as error:
         return error_response(error, "/chat/stream")
-    use_langgraph_runtime = bool(agent_id and _use_langgraph_runtime(agent_id))
+    use_agentic_mode = bool(agent_id and _use_agentic_mode(agent_id))
     api_result = request_json.get("api_result",None)
+    if api_result is not None:
+        return error_response(
+            AccessControlError(
+                "api_result is no longer supported; configure the integration on an Agentic Agent",
+                status_code=400,
+            ),
+            "/chat/stream",
+        )
     app_message = request_json["messages"]
-    has_chart_capability = False
-    chart_binding_cfg = None
-    chart_bindings = []
-    if agent_id:
-        try:
-            chart_bindings = get_enabled_chart_bindings_by_agent_id(agent_id)
-        except Exception:
-            current_app.logger.exception("Failed to retrieve chart bindings for agent %s", agent_id)
-    has_chart_capability = len(chart_bindings) > 0
-    chart_binding_cfg = chart_bindings[0] if chart_bindings else None
-    if team_id:
-        agent_bindings = get_all_agent_bindings_by_agent_id(agent_id)
-
-        db_sources = []
-        try:
-            if agent_id and not use_langgraph_runtime:
-                db_sources = get_agent_mongodb_sources(agent_id, query=None)
-                db_sources = db_sources[:5] if db_sources else []
-        except Exception:
-            current_app.logger.exception("Failed to retrieve external MongoDB sources for agent %s", agent_id)
-            db_sources = []
-
-        overrides = context.get("overrides")
-        if overrides is None:
-            overrides = {}
-            context["overrides"] = overrides
-        prompt_template = overrides.get("prompt_template", "")
-
-        db_prompt = ""
-        if db_sources:
-            db_source_lines = []
-            for source in db_sources:
-                db_source_lines.append(source.get("source_text", ""))
-            db_prompt = f"""
-========================
-EXTERNAL MONGODB SOURCES
-========================
-{chr(10).join(db_source_lines)}
-
-Use the external MongoDB sources above to answer user questions when relevant.
-Only answer based on the information included in these sources.
-Do not invent values that are not present in the documents above.
-"""
-
-        if len(agent_bindings) > 0 and not use_langgraph_runtime:
-            api_registry = ""
-            for binding in agent_bindings:
-                full_api = get_apis_by_id(binding['integration_id'])
-                parameter = ""
-                for para in binding['request_fields']:
-                    parameter = f"{parameter}- {para['field']}: {para['description']}\n"
-                trig_key = ', '.join(binding['trigger_keywords'])
-                api_registry = f"{api_registry}API NAME: {full_api['name']}\nENDPOINT NAME: {binding['endpoint_name']}\nTRIGGER KEYWORDS: {trig_key}\nREQUIRED PARAMETERS:\n{parameter}\n"
-            api_prompt = f"""
-You are an AI assistant that can:
-1) Answer questions using provided sources (RAG)
-2) Execute external APIs based on user intent
-
-========================
-AVAILABLE APIs
-========================
-{api_registry}
-Each API includes:
-- api_name (service name)
-- endpoint_name (specific endpoint)
-- trigger_keywords
-- required parameters
-
-API SELECTION RULES:
-- If user message matches trigger_keywords → select that API
-- If multiple APIs match → DO NOT select immediately
-- If no API matches → go to RAG MODE
-
-========================
-MULTIPLE API MATCH HANDLING
-========================
-
-If more than one API matches the user intent:
-
-1) You MUST ask a clarification question to the user
-2) The question should help differentiate between the matched APIs
-3) Use differences in trigger_keywords to guide the question
-
-Rules:
-- Ask ONLY one clear question
-- Do NOT include [y/n]
-- Do NOT mention API names
-- DO NOT expand or generalize keywords
-- Use natural language based on user language
-
-========================
-API WORKFLOW MODE
-========================
-
-When an API is selected, follow this 2-step workflow:
-
-STEP 1: PARAMETER COLLECTION (NO [y/n])
-
-- You must collect ONLY the parameters explicitly listed in REQUIRED PARAMETERS
-- Ask for missing parameters only
-- Ask in the same language as the user
-- Do NOT confirm yet
-- Do NOT include [y/n]
-- Do NOT use any sources
-- Do NOT include any source references
-- DO NOT assume or add any extra parameters
-
-If REQUIRED PARAMETERS is empty:
-- Do NOT ask any follow-up questions
-- Immediately proceed to confirmation step
-
-Parameter validation rules:
-- If parameter is a date → validate format (DD/MM/YY, DD/MM/YYYY, YYYY-MM-DD)
-- If API specifies constraints → enforce them
-- If values are invalid → ask user to correct
-
-STEP 2: CONFIRMATION (MUST end with [y/n])
-
-Once ALL parameters are collected and valid, respond EXACTLY in this format:
-
-ยืนยันการเรียกใช้ API
-
-api_name: <api_name>
-endpoint_name: <endpoint_name>
-
-Parameters
-<param1>: <value>
-<param2>: <value>
-
-[y/n]
-
-Formatting rules:
-- There MUST be one empty line after the title
-- api_name and endpoint_name must be on separate lines
-- Parameters must be on separate lines
-- There MUST be one empty line before [y/n]
-- The response MUST end with EXACTLY: [y/n]
-- No text is allowed after [y/n]
-
-IMPORTANT:
-- NEVER include source references in API workflow
-- NEVER mix API workflow with RAG
-
-========================
-RAG MODE
-========================
-
-If no API is matched, follow rules below:
-"""
-            if db_prompt:
-                context['overrides']['prompt_template'] = f"{api_prompt}{db_prompt}{prompt_template}"
-            else:
-                context['overrides']['prompt_template'] = f"{api_prompt}{prompt_template}"
-        elif db_prompt:
-            context['overrides']['prompt_template'] = f"{db_prompt}{prompt_template}"
-        else:
-            context['overrides']['prompt_template'] = prompt_template
-
-        # ⭐ CHART CAPABILITY: ถ้า agent มี chart binding เปิดอยู่ → inject chart prompt
-        #    สั่ง LLM ให้คืน chart spec เป็น mui-x-charts native props JSON ใน ```chart-spec block
-        #    ใช้ APPEND แทน prepend เพื่อให้ chart prompt อยู่ท้ายสุด (override คำสั่ง RAG
-        #    ที่ห้าม generate นอกเหนือจาก facts ใน source)
-        if has_chart_capability and chart_binding_cfg:
-            chart_prompt = build_chart_prompt(chart_binding_cfg)
-            context['overrides']['prompt_template'] = f"{context['overrides']['prompt_template']}{chart_prompt}"
-    else:
+    if not team_id:
         context["auth_claims"] = auth_claims
-    if api_result:
-        app_message.append({"role": "system","content": f"API_RESPONSE: {json.dumps(api_result, ensure_ascii=False)}"})
-        response_promtp = """========================
-API RESPONSE HANDLING
-========================
-
-When API response is provided:
-
-- The response will be given in a message with role "system" or "tool"
-- You must analyze the API response and explain it to the user
-- Summarize the result in a clear and user-friendly way
-- Do NOT show raw JSON unless explicitly asked
-- Extract key information and present it naturally
-
-If the API response indicates success:
-- Explain what was successful
-- Show important returned data
-
-If the API response indicates error:
-- Explain the error clearly
-- Suggest what the user should do next
-
-Always respond in the same language as the user"""
-        final_prompt = f"{context['overrides']['prompt_template']}{response_promtp}"
-        context['overrides']['prompt_template'] = final_prompt 
     try:
-        context["conversation_id"] = ensure_conversation_id(request_json.get("conversation_id"))
         _apply_agent_llm_profile(context, agent_id)
         await _enforce_llm_quota(
             context.get("auth_claims") or auth_claims, context, request_json, workload="chat"
@@ -4400,7 +4159,7 @@ Always respond in the same language as the user"""
             context,
             vision_enabled=overrides.get("_agent_image_input_enabled", False),
             vision_available=CONFIG_CHAT_VISION_APPROACH in current_app.config,
-            use_langgraph_runtime=use_langgraph_runtime,
+            use_agentic_mode=use_agentic_mode,
             select_vision_from_attachments=bool(agent_id),
         )
         await _apply_temporary_attachment_retrieval(request_json, context, auth_claims)
@@ -4421,7 +4180,7 @@ Always respond in the same language as the user"""
                 or current_app.config[CONFIG_CHAT_HISTORY_DATABASE_ENABLED],
                 current_app.config[CONFIG_CHAT_HISTORY_BROWSER_ENABLED],
             )
-        if use_langgraph_runtime:
+        if use_agentic_mode:
             runtime_system_prompt = base_prompt_template
             result = _run_langgraph_as_chat_stream(
                 approach=approach,
@@ -4440,26 +4199,9 @@ Always respond in the same language as the user"""
                 session_state=session_state,
             )
 
-        # ⭐ CHART CAPABILITY: ถ้า agent มี chart capability ให้ wrap generator
-        #    เพื่อ buffer ทั้งหมด ตรวจสอบ chart type แล้วค่อยส่งออก
-        if has_chart_capability and not use_langgraph_runtime:
-            _default_allowed = ["bar", "line", "pie", "area"]
-            _is_auto = (chart_binding_cfg or {}).get("chart_selection_mode", "manual") == "auto"
-            if _is_auto:
-                from mongo_table_connecters.chart_binding import ALL_SUPPORTED_CHART_TYPES
-                _allowed = chart_binding_cfg.get("allowed_chart_types") or ALL_SUPPORTED_CHART_TYPES
-            else:
-                _allowed = chart_binding_cfg.get("allowed_chart_types") or _default_allowed if chart_binding_cfg else _default_allowed
-            result = wrap_stream_with_chart_extraction(
-                result,
-                allowed_types=_allowed,
-                chart_binding_cfg=chart_binding_cfg,
-            )
-
         result = _guardrail_response_stream(result, guardrail_policy, guardrail_audit)
 
-        # Stream NDJSON immediately. Legacy chart extraction still buffers internally,
-        # while normal and LangGraph responses are no longer buffered by this route.
+        # Stream NDJSON immediately for both Knowledge and Agentic responses.
         @stream_with_context
         async def stream_and_record_usage():
             ndjson_lines = []
@@ -4754,6 +4496,18 @@ async def local_auth_login():
             str((body or {}).get("username") or ""),
             str((body or {}).get("password") or ""),
         )
+        license_status = _current_license_status() if os.getenv("NEXORA_LICENSE_PUBLIC_KEY_DIR") else None
+        if (
+            license_status
+            and license_status.get("source") == "license"
+            and license_status.get("status") in {"active", "grace"}
+            and not has_named_seat(str(user.get("_id") or ""))
+        ):
+            revoke_local_session(token)
+            return jsonify({
+                "error": "An InsightSphere Named User license has not been assigned to this account.",
+                "code": "named_user_seat_required",
+            }), 403
         return jsonify(
             {
                 "access_token": token,
@@ -4831,9 +4585,15 @@ async def admin_create_local_user(auth_claims: dict[str, Any]):
             password=(body or {}).get("password"),
             user=body or {},
         )
+        _assign_new_commercial_user(
+            str(user["_id"]),
+            actor_id=str((_application_user_for_claims(auth_claims) or {}).get("_id") or ""),
+        )
         return jsonify({"user_id": user["_id"]}), 201
     except LocalAuthError as error:
         return jsonify({"error": str(error)}), error.status_code
+    except NamedSeatError as error:
+        return jsonify({"error": str(error), "code": "named_user_capacity_reached"}), 409
     except Exception as error:
         return error_response(error, "/admin/local-users")
 
@@ -5822,6 +5582,36 @@ async def admin_private_llm_inventory(auth_claims: dict[str, Any]):
         )
         status = 400 if isinstance(error, ValueError) else 502
         return jsonify({"error": "GPUStack inventory is unavailable"}), status
+
+
+@bp.post("/admin/private-llm/readiness")
+@authenticated
+async def admin_private_llm_readiness(auth_claims: dict[str, Any]):
+    actor = _require_system_admin(auth_claims)
+    actor_id = str(actor.get("_id") or auth_claims.get("application_user_id") or "")
+    try:
+        result = await _private_llm_client().readiness()
+        insert_integration_lifecycle_event(
+            action="private_llm_readiness",
+            status=str(result.get("status") or "unknown"),
+            connection_id="system",
+            team_id="",
+            actor_id=actor_id,
+            vendor="gpustack",
+        )
+        return jsonify(result)
+    except Exception as error:
+        current_app.logger.warning("GPUStack readiness probe failed: %s", type(error).__name__)
+        insert_integration_lifecycle_event(
+            action="private_llm_readiness",
+            status="failed",
+            connection_id="system",
+            team_id="",
+            actor_id=actor_id,
+            vendor="gpustack",
+            error_type=type(error).__name__,
+        )
+        return jsonify({"error": "GPUStack inference readiness is unavailable"}), 502
 
 
 @bp.post("/admin/private-llm/models")
@@ -7214,6 +7004,52 @@ def _license_verification_keys():
     return load_verification_keys(os.getenv("NEXORA_LICENSE_PUBLIC_KEY_DIR"))
 
 
+_LICENSE_STATUS_CACHE: tuple[float, dict[str, Any]] | None = None
+
+
+def _current_license_status() -> dict[str, Any]:
+    global _LICENSE_STATUS_CACHE
+    now = time.monotonic()
+    if _LICENSE_STATUS_CACHE and _LICENSE_STATUS_CACHE[0] > now:
+        return _LICENSE_STATUS_CACHE[1]
+    status = get_license_status(_license_verification_keys())
+    _LICENSE_STATUS_CACHE = (now + 5.0, status)
+    return status
+
+
+def _invalidate_license_status_cache() -> None:
+    global _LICENSE_STATUS_CACHE
+    _LICENSE_STATUS_CACHE = None
+    invalidate_license_access_cache()
+
+
+def _require_runtime_feature(feature: str) -> None:
+    if not os.getenv("NEXORA_LICENSE_PUBLIC_KEY_DIR"):
+        return
+    if _current_license_status().get("feature_access", {}).get(feature) is not True:
+        raise AccessControlError(f"Feature '{feature}' is not licensed", status_code=403)
+
+
+def _commercial_named_user_capacity(status: dict[str, Any]) -> int | None:
+    if status.get("source") != "license" or status.get("status") not in {"active", "grace"}:
+        return None
+    return ((status.get("license") or {}).get("capacities") or {}).get("users")
+
+
+def _assign_new_commercial_user(user_id: str, *, actor_id: str) -> None:
+    status = get_license_status(_license_verification_keys())
+    if status.get("source") != "license" or status.get("status") not in {"active", "grace"}:
+        return
+    try:
+        assign_named_seat(user_id, _commercial_named_user_capacity(status), actor_id=actor_id)
+    except NamedSeatError:
+        update_user(user_id=user_id, active=False)
+        get_database().users.update_one(
+            {"_id": str(user_id)}, {"$set": {"license_seat_status": "pending"}}
+        )
+        raise
+
+
 @bp.get("/admin/license")
 @authenticated
 async def admin_get_license(auth_claims: dict[str, Any]):
@@ -7224,6 +7060,37 @@ async def admin_get_license(auth_claims: dict[str, Any]):
         return jsonify(get_license_status(_license_verification_keys()))
     except LicenseVerificationError as error:
         return jsonify({"error": str(error)}), 503
+
+
+@bp.get("/admin/license/seats")
+@authenticated
+async def admin_list_license_seats(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    status = get_license_status(_license_verification_keys())
+    return jsonify(list_named_seat_users(_commercial_named_user_capacity(status)))
+
+
+@bp.put("/admin/license/seats/<user_id>")
+@authenticated
+async def admin_update_license_seat(auth_claims: dict[str, Any], user_id: str):
+    actor = _require_system_admin(auth_claims)
+    actor_id = str(actor.get("_id") or auth_claims.get("application_user_id") or "")
+    status = get_license_status(_license_verification_keys())
+    if status.get("source") != "license" or status.get("status") not in {"active", "grace"}:
+        return jsonify({"error": "A valid commercial license is required to manage Named User seats"}), 409
+    action = str(((await request.get_json()) or {}).get("action") or "").strip()
+    try:
+        if action == "assign":
+            result = assign_named_seat(user_id, _commercial_named_user_capacity(status), actor_id=actor_id)
+        elif action == "revoke":
+            result = {"revoked": revoke_named_seat(user_id, actor_id=actor_id)}
+        elif action == "transfer_bootstrap_exemption":
+            result = transfer_bootstrap_exemption(user_id, actor_id=actor_id)
+        else:
+            return jsonify({"error": "Unsupported Named User seat action"}), 400
+        return jsonify({"result": result, **list_named_seat_users(_commercial_named_user_capacity(status))})
+    except NamedSeatError as error:
+        return jsonify({"error": str(error)}), 409
 
 
 @bp.post("/admin/license/trial")
@@ -7246,15 +7113,17 @@ async def admin_import_license(auth_claims: dict[str, Any]):
         verification_keys = _license_verification_keys()
         if not verification_keys:
             return jsonify({"error": "No trusted license signing keys are configured"}), 503
-        return jsonify(
-            import_license(
-                license_key,
-                verification_keys,
-                actor_id=str(user.get("_id") or ""),
-            )
+        imported = import_license(
+            license_key,
+            verification_keys,
+            actor_id=str(user.get("_id") or ""),
         )
+        _invalidate_license_status_cache()
+        return jsonify(imported)
     except LicenseVerificationError as error:
         return jsonify({"error": str(error)}), 400
+    except NamedSeatError as error:
+        return jsonify({"error": str(error), "code": "named_user_capacity_too_small"}), 409
     except ValueError as error:
         return jsonify({"error": str(error)}), 400
 
@@ -7274,10 +7143,8 @@ async def config():
             "runtimeMode": runtime_settings.mode.value,
             "knowledgeStorageProvider": os.getenv("KNOWLEDGE_STORAGE_PROVIDER", "azure").strip().lower(),
             "knowledgeSearchProvider": os.getenv("KNOWLEDGE_SEARCH_PROVIDER", "azure").strip().lower(),
-            "agentRuntimeMode": (
-                os.getenv("AGENT_RUNTIME_MODE", "per_agent").strip().lower()
-                if os.getenv("AGENT_RUNTIME_MODE", "per_agent").strip().lower() in {"legacy", "langgraph"}
-                else "per_agent"
+            "agentModePolicy": validate_agent_mode_policy(
+                os.getenv("AGENT_MODE_POLICY", "per_agent")
             ),
             "webSearchProvider": web_search_provider or None,
             "webSearchConfigured": web_search_configured,
@@ -7393,16 +7260,37 @@ def _mail_binding_response(document: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _require_mail_profile_access(
+    auth_claims: dict[str, Any], document: dict[str, Any]
+) -> None:
+    if mail_owner_scope(document) == "system":
+        _require_system_admin(auth_claims)
+    else:
+        _require_integration_catalog_access(
+            auth_claims, str(document.get("team_id") or "")
+        )
+
+
 @bp.get("/mail_configs")
 @authenticated
 async def mail_configs(auth_claims: dict[str, Any]):
     team_id = str(request.args.get("team_id") or "")
+    owner_scope = str(
+        request.args.get("scope") or ("team" if team_id else "catalog")
+    ).strip().lower()
+    if owner_scope not in {"catalog", "system", "team"}:
+        return jsonify({"error": "Mail owner scope must be catalog, system or team"}), 400
     try:
-        _require_integration_catalog_access(auth_claims, team_id, allow_agent_management=True)
+        if owner_scope == "system":
+            _require_system_admin(auth_claims)
+        else:
+            _require_integration_catalog_access(
+                auth_claims, team_id, allow_agent_management=True
+            )
     except AccessControlError as error:
         return error_response(error, "/mail_configs")
     results = []
-    for document in list_mail_connections(team_id):
+    for document in list_mail_connections(team_id, owner_scope=owner_scope):
         usage_count = mail_bindings_collection.count_documents(
             {"email_id": str(document["_id"]), "delete_at": None}
         )
@@ -7416,7 +7304,7 @@ async def create_mail_config(auth_claims: dict[str, Any]):
     try:
         body = await request.get_json()
         normalized = normalize_mail_connection(body)
-        _require_integration_catalog_access(auth_claims, normalized["team_id"])
+        _require_mail_profile_access(auth_claims, normalized)
         document = insert_mail_connection(normalized)
         return jsonify({"message": "Mail connection created", "connection": serialize_mail_connection(document)}), 201
     except AccessControlError as exc:
@@ -7434,9 +7322,7 @@ async def edit_mail_config(auth_claims: dict[str, Any]):
         existing = get_mail_connection(connection_id)
         if not existing:
             return jsonify({"error": "Mail connection not found"}), 404
-        _require_integration_catalog_access(
-            auth_claims, str(existing.get("team_id") or "")
-        )
+        _require_mail_profile_access(auth_claims, existing)
         if "team_id" in body and str(body.get("team_id") or "") != str(
             existing.get("team_id") or ""
         ):
@@ -7444,13 +7330,20 @@ async def edit_mail_config(auth_claims: dict[str, Any]):
         for immutable_field, label in (
             ("provider", "provider"),
             ("account_mode", "account mode"),
+            ("owner_scope", "owner scope"),
         ):
             if (
                 immutable_field in body
                 and str(body.get(immutable_field) or "").strip().lower()
                 != str(
                     existing.get(immutable_field)
-                    or ("shared" if immutable_field == "account_mode" else "")
+                    or (
+                        "shared"
+                        if immutable_field == "account_mode"
+                        else mail_owner_scope(existing)
+                        if immutable_field == "owner_scope"
+                        else ""
+                    )
                 )
                 .strip()
                 .lower()
@@ -7494,12 +7387,24 @@ async def remove_mail_config(auth_claims: dict[str, Any]):
         existing = get_mail_connection(connection_id)
         if not existing:
             return jsonify({"error": "Mail connection not found"}), 404
-        _require_integration_catalog_access(auth_claims, str(existing.get("team_id") or ""))
+        _require_mail_profile_access(auth_claims, existing)
     except AccessControlError as error:
         return error_response(error, "/delete_mail_config")
     in_use = mail_bindings_collection.count_documents({"email_id": connection_id, "delete_at": None})
     if in_use:
         return jsonify({"error": f"Connection is assigned to {in_use} Agent(s); remove those bindings first"}), 409
+    automation_use = get_database()["usage_automation_policies"].count_documents(
+        {"mail_connection_id": connection_id, "delete_at": None}
+    )
+    if automation_use:
+        return jsonify(
+            {
+                "error": (
+                    f"Connection is used by {automation_use} Report or alert policy(s); "
+                    "change those policies first"
+                )
+            }
+        ), 409
     if not soft_delete_mail_connection(connection_id):
         return jsonify({"error": "Mail connection not found"}), 404
     delete_user_mail_accounts_for_profile(connection_id)
@@ -7514,7 +7419,7 @@ async def test_mail_config(auth_claims: dict[str, Any]):
         connection = get_mail_connection(str(body.get("connection_id") or body.get("config_id") or ""))
         if not connection:
             raise ValueError("Save the mail connection before testing it")
-        _require_integration_catalog_access(auth_claims, str(connection.get("team_id") or ""))
+        _require_mail_profile_access(auth_claims, connection)
         if connection.get("account_mode", "shared") == "personal":
             raise ValueError("Each User must connect and test their own account")
         result = await test_mail_connection(connection, decrypt_mail_secrets(connection))
@@ -7562,6 +7467,7 @@ async def save_my_mail_account(auth_claims: dict[str, Any], profile_id: str):
         profile = get_mail_connection(profile_id)
         if not profile or profile.get("account_mode", "shared") != "personal":
             raise AccessControlError("Team Mail Profile not found", status_code=404)
+        _require_team_mail_profile(profile)
         user, _ = _require_team_access(
             auth_claims, str(profile.get("team_id") or "")
         )
@@ -7593,6 +7499,7 @@ async def test_my_mail_account(auth_claims: dict[str, Any], profile_id: str):
         profile = get_mail_connection(profile_id)
         if not profile or profile.get("account_mode", "shared") != "personal":
             raise AccessControlError("Team Mail Profile not found", status_code=404)
+        _require_team_mail_profile(profile)
         user, _ = _require_team_access(
             auth_claims, str(profile.get("team_id") or "")
         )
@@ -7633,6 +7540,7 @@ async def disconnect_my_mail_account(
         profile = get_mail_connection(profile_id)
         if not profile or profile.get("account_mode", "shared") != "personal":
             raise AccessControlError("Team Mail Profile not found", status_code=404)
+        _require_team_mail_profile(profile)
         user, _ = _require_team_access(
             auth_claims, str(profile.get("team_id") or "")
         )
@@ -7665,6 +7573,7 @@ async def create_mail_binding(auth_claims: dict[str, Any]):
         mail_connection = get_mail_connection(normalized["email_id"])
         if not mail_connection:
             raise ValueError("A valid email_id is required")
+        _require_team_mail_profile(mail_connection)
         _require_agent_integration_team(normalized["agent_id"], mail_connection)
         existing = mail_bindings_collection.find_one({
             "agent_id": normalized["agent_id"], "email_id": normalized["email_id"], "delete_at": None
@@ -7709,6 +7618,7 @@ async def edit_mail_binding(auth_claims: dict[str, Any]):
         mail_connection = get_mail_connection(normalized["email_id"])
         if not mail_connection:
             raise ValueError("A valid email_id is required")
+        _require_team_mail_profile(mail_connection)
         _require_agent_integration_team(normalized["agent_id"], mail_connection)
         duplicate = mail_bindings_collection.find_one({
             "_id": {"$ne": binding_id}, "agent_id": normalized["agent_id"],
@@ -8206,6 +8116,8 @@ async def remove_audio_profile(auth_claims: dict[str, Any]):
 @authenticated
 async def test_managed_audio_profile(auth_claims: dict[str, Any]):
     user = _require_system_admin(auth_claims)
+    profile: dict[str, Any] | None = None
+    content = b""
     try:
         form = await request.form
         files = await request.files
@@ -8229,6 +8141,11 @@ async def test_managed_audio_profile(auth_claims: dict[str, Any]):
             profile=profile,
             user=user,
             audio_seconds=result["audio_seconds"],
+            measured_seconds=result["measured_seconds"],
+            provider_reported_seconds=result["provider_reported_seconds"],
+            billed_seconds=result["billed_seconds"],
+            duration_source=result["duration_source"],
+            billing_duration_source=result["billing_duration_source"],
             input_bytes=result["input_bytes"],
             latency_ms=result["latency_ms"],
         )
@@ -8236,9 +8153,26 @@ async def test_managed_audio_profile(auth_claims: dict[str, Any]):
             "message": "Audio transcription test passed",
             "model": result["model"],
             "latency_ms": result["latency_ms"],
+            "measured_seconds": result["measured_seconds"],
+            "billed_seconds": result["billed_seconds"],
+            "duration_source": result["duration_source"],
             "text": result["text"],
         })
     except AudioServiceError as exc:
+        if profile is not None:
+            await asyncio.to_thread(
+                record_audio_usage,
+                operation="transcription",
+                profile=profile,
+                user=user,
+                audio_seconds=exc.measured_seconds,
+                measured_seconds=exc.measured_seconds,
+                duration_source=exc.duration_source,
+                input_bytes=exc.input_bytes or len(content),
+                latency_ms=exc.latency_ms,
+                status="failed",
+                error_code=exc.error_code,
+            )
         return jsonify({"error": str(exc)}), 400
 
 
@@ -8303,6 +8237,12 @@ def _require_agent_audio_access(auth_claims: dict[str, Any], agent_id: str) -> N
 @bp.post("/audio/transcriptions")
 @authenticated
 async def create_audio_transcription(auth_claims: dict[str, Any]):
+    user: dict[str, Any] | None = None
+    profile: dict[str, Any] | None = None
+    team: dict[str, Any] | None = None
+    agent_id = ""
+    agent: dict[str, Any] | None = None
+    content = b""
     try:
         user = _application_user_for_claims(auth_claims)
         if not user or user.get("active", True) is False:
@@ -8317,6 +8257,9 @@ async def create_audio_transcription(auth_claims: dict[str, Any]):
         profile = _agent_audio_profile(form.get("profile_id"), agent_id, "supports_input")
         agent = get_agent_by_id(agent_id) if agent_id else None
         team = get_team_by_agent_id(agent_id) if agent_id else None
+        conversation_id_value = str(form.get("conversation_id") or "").strip()
+        conversation_id = str(uuid.UUID(conversation_id_value)) if conversation_id_value else ""
+        playground = str(form.get("scope") or "chat").strip().lower() == "playground"
         content = audio_file.read()
         if hasattr(content, "__await__"):
             content = await content
@@ -8336,17 +8279,118 @@ async def create_audio_transcription(auth_claims: dict[str, Any]):
             agent_id=agent_id,
             agent_name=str((agent or {}).get("agent_name") or ""),
             audio_seconds=result["audio_seconds"],
+            measured_seconds=result["measured_seconds"],
+            provider_reported_seconds=result["provider_reported_seconds"],
+            billed_seconds=result["billed_seconds"],
+            duration_source=result["duration_source"],
+            billing_duration_source=result["billing_duration_source"],
             input_bytes=result["input_bytes"],
             latency_ms=result["latency_ms"],
         )
+        if conversation_id:
+            owner_id = str(auth_claims.get("oid") or auth_claims.get("sub") or "")
+            team_id = str((team or {}).get("_id") or "") or None
+            attachment = await asyncio.to_thread(
+                create_audio_attachment,
+                owner_id=owner_id,
+                conversation_id=conversation_id,
+                filename=audio_file.filename or "audio",
+                content_type=audio_file.content_type or "application/octet-stream",
+                input_bytes=result["input_bytes"],
+                transcript=result["text"],
+                retention_days=effective_chat_history_retention_days(team_id),
+                team_id=team_id,
+                agent_id=agent_id or None,
+                playground=playground,
+            )
+            result["attachment"] = serialize_audio_attachment(attachment)
+            result.pop("text", None)
         return jsonify(result)
-    except AudioServiceError as exc:
+    except (AudioServiceError, ValueError) as exc:
+        if isinstance(exc, AudioServiceError) and profile is not None and user is not None:
+            await asyncio.to_thread(
+                record_audio_usage,
+                operation="transcription",
+                profile=profile,
+                user=user,
+                team=team,
+                agent_id=agent_id,
+                agent_name=str((agent or {}).get("agent_name") or ""),
+                audio_seconds=exc.measured_seconds,
+                measured_seconds=exc.measured_seconds,
+                duration_source=exc.duration_source,
+                input_bytes=exc.input_bytes or len(content),
+                latency_ms=exc.latency_ms,
+                status="failed",
+                error_code=exc.error_code,
+            )
         return jsonify({"error": str(exc)}), 400
+
+
+@bp.get("/audio/attachments")
+@authenticated
+async def get_conversation_audio_attachments(auth_claims: dict[str, Any]):
+    try:
+        conversation_id = str(uuid.UUID(str(request.args.get("conversation_id") or "")))
+        owner_id = str(auth_claims.get("oid") or auth_claims.get("sub") or "")
+        if not owner_id:
+            abort(403)
+        items = await asyncio.to_thread(
+            list_audio_attachments,
+            owner_id=owner_id,
+            conversation_id=conversation_id,
+        )
+        response = jsonify({"attachments": [serialize_audio_attachment(item) for item in items]})
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({"error": "conversation_id must be a valid UUID"}), 400
+
+
+@bp.delete("/audio/attachments/<attachment_id>")
+@authenticated
+async def remove_conversation_audio_attachment(auth_claims: dict[str, Any], attachment_id: str):
+    try:
+        body = await request.get_json(silent=True) or {}
+        conversation_id = str(uuid.UUID(str(body.get("conversation_id") or "")))
+        owner_id = str(auth_claims.get("oid") or auth_claims.get("sub") or "")
+        if not delete_audio_attachment(
+            attachment_id,
+            owner_id=owner_id,
+            conversation_id=conversation_id,
+        ):
+            return jsonify({"error": "Audio attachment not found"}), 404
+        return "", 204
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({"error": "Audio attachment or conversation ID is invalid"}), 400
+
+
+@bp.delete("/audio/attachments")
+@authenticated
+async def remove_conversation_audio_attachments(auth_claims: dict[str, Any]):
+    try:
+        body = await request.get_json(silent=True) or {}
+        conversation_id = str(uuid.UUID(str(body.get("conversation_id") or "")))
+        owner_id = str(auth_claims.get("oid") or auth_claims.get("sub") or "")
+        deleted = await asyncio.to_thread(
+            delete_conversation_audio_attachments,
+            owner_id=owner_id,
+            conversation_id=conversation_id,
+        )
+        return jsonify({"deleted": deleted})
+    except (ValueError, TypeError, AttributeError):
+        return jsonify({"error": "conversation_id must be a valid UUID"}), 400
 
 
 @bp.post("/audio/speech")
 @authenticated
 async def create_audio_speech(auth_claims: dict[str, Any]):
+    user: dict[str, Any] | None = None
+    profile: dict[str, Any] | None = None
+    team: dict[str, Any] | None = None
+    agent: dict[str, Any] | None = None
+    agent_id = ""
+    input_characters = 0
     try:
         user = _application_user_for_claims(auth_claims)
         if not user or user.get("active", True) is False:
@@ -8359,9 +8403,11 @@ async def create_audio_speech(auth_claims: dict[str, Any]):
         profile = _agent_audio_profile(body.get("profile_id"), agent_id, "supports_output")
         agent = get_agent_by_id(agent_id) if agent_id else None
         team = get_team_by_agent_id(agent_id) if agent_id else None
+        input_text = str(body.get("text") or "")
+        input_characters = len(input_text.strip())
         result = await synthesize_speech(
             profile,
-            text=str(body.get("text") or ""),
+            text=input_text,
             voice=str(body.get("voice") or ""),
             response_format=str(body.get("response_format") or "mp3"),
         )
@@ -8388,6 +8434,20 @@ async def create_audio_speech(auth_claims: dict[str, Any]):
         response.headers["X-Audio-Model"] = result["model"]
         return response
     except AudioServiceError as exc:
+        if profile is not None and user is not None:
+            await asyncio.to_thread(
+                record_audio_usage,
+                operation="speech",
+                profile=profile,
+                user=user,
+                team=team,
+                agent_id=agent_id,
+                agent_name=str((agent or {}).get("agent_name") or ""),
+                characters=input_characters,
+                latency_ms=exc.latency_ms,
+                status="failed",
+                error_code=exc.error_code,
+            )
         return jsonify({"error": str(exc)}), 400
 
 
@@ -8876,9 +8936,12 @@ WEB_SOURCE_INDEX_TASKS: set[asyncio.Task] = set()
 EMBEDDING_REINDEX_TASKS: set[asyncio.Task] = set()
 AGENT_INVOCATION_JOB_TASKS: set[asyncio.Task] = set()
 AGENT_INVOCATION_JOB_IDS: set[str] = set()
+EVIDENCE_MATRIX_JOB_TASKS: set[asyncio.Task] = set()
+EVIDENCE_MATRIX_JOB_IDS: set[str] = set()
 ATTACHMENT_EXTRACTION_WORKER_ID = f"attachment-{uuid.uuid4()}"
 WEB_SOURCE_INDEX_WORKER_ID = f"web-source-{uuid.uuid4()}"
 AGENT_INVOCATION_JOB_WORKER_ID = f"agent-invocation-{uuid.uuid4()}"
+EVIDENCE_MATRIX_JOB_WORKER_ID = f"evidence-matrix-{uuid.uuid4()}"
 
 
 async def _heartbeat_agent_invocation_job(job_id: str) -> None:
@@ -9010,6 +9073,132 @@ async def _recover_agent_invocation_jobs(interval_seconds: float) -> None:
             raise
         except Exception:
             current_app.logger.exception("Unable to recover Agent invocation jobs")
+        await asyncio.sleep(interval_seconds)
+
+
+async def _heartbeat_evidence_matrix_job(job_id: str) -> None:
+    while True:
+        await asyncio.sleep(30)
+        updated = await asyncio.to_thread(
+            heartbeat_evidence_matrix_job, job_id, EVIDENCE_MATRIX_JOB_WORKER_ID
+        )
+        if not updated:
+            return
+
+
+async def _run_evidence_matrix_job(job_id: str) -> None:
+    heartbeat_task: asyncio.Task | None = None
+    context: dict[str, Any] = {}
+    claimed: dict[str, Any] | None = None
+    try:
+        claimed = await asyncio.to_thread(
+            claim_evidence_matrix_job, job_id, EVIDENCE_MATRIX_JOB_WORKER_ID
+        )
+        if not claimed:
+            return
+        heartbeat_task = asyncio.create_task(_heartbeat_evidence_matrix_job(job_id))
+        request_payload, auth_claims = await asyncio.to_thread(
+            decrypt_evidence_matrix_job_input, claimed
+        )
+        await asyncio.to_thread(
+            update_evidence_matrix_job_progress,
+            job_id,
+            EVIDENCE_MATRIX_JOB_WORKER_ID,
+            stage="evaluating",
+            progress_percent=35,
+        )
+        context = request_payload.get("context", {})
+        mode = str(claimed.get("mode") or "chat")
+        if mode == "ask":
+            result = await _execute_ask_request(request_payload, auth_claims, context)
+        else:
+            result = await _execute_chat_request(request_payload, auth_claims, context)
+        await asyncio.to_thread(
+            update_evidence_matrix_job_progress,
+            job_id,
+            EVIDENCE_MATRIX_JOB_WORKER_ID,
+            stage="validating",
+            progress_percent=85,
+        )
+        message = result.get("message") or {}
+        rows = parse_evidence_matrix_markdown(message.get("content"))
+        result_context = result.setdefault("context", {})
+        result_context["evidence_matrix"] = {
+            "enabled": True,
+            "scope": request_payload.get("attachment_evidence_scope") or "knowledge_only",
+            "job_id": job_id,
+            "rows": rows,
+        }
+        await asyncio.to_thread(
+            complete_evidence_matrix_job,
+            job_id,
+            EVIDENCE_MATRIX_JOB_WORKER_ID,
+            result=result,
+        )
+    except asyncio.CancelledError:
+        await _finish_usage_reservation(context, state="released")
+        if claimed:
+            await asyncio.to_thread(
+                release_evidence_matrix_job,
+                job_id,
+                EVIDENCE_MATRIX_JOB_WORKER_ID,
+            )
+        raise
+    except Exception as error:
+        await _finish_usage_reservation(context, state="released")
+        if claimed:
+            await asyncio.to_thread(
+                complete_evidence_matrix_job,
+                job_id,
+                EVIDENCE_MATRIX_JOB_WORKER_ID,
+                error=error,
+            )
+        current_app.logger.exception("Evidence Matrix job failed: id=%s", job_id)
+    finally:
+        if heartbeat_task:
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
+
+
+def _schedule_evidence_matrix_job(job_id: str) -> None:
+    normalized_job_id = str(job_id)
+    if normalized_job_id in EVIDENCE_MATRIX_JOB_IDS:
+        return
+    EVIDENCE_MATRIX_JOB_IDS.add(normalized_job_id)
+    task = asyncio.create_task(_run_evidence_matrix_job(normalized_job_id))
+    EVIDENCE_MATRIX_JOB_TASKS.add(task)
+    BACKGROUND_TASKS.add(task)
+
+    def _discard(_task: asyncio.Task) -> None:
+        EVIDENCE_MATRIX_JOB_IDS.discard(normalized_job_id)
+        EVIDENCE_MATRIX_JOB_TASKS.discard(_task)
+        BACKGROUND_TASKS.discard(_task)
+
+    task.add_done_callback(_discard)
+
+
+async def _recover_evidence_matrix_jobs(interval_seconds: float) -> None:
+    while True:
+        try:
+            jobs = await asyncio.to_thread(list_recoverable_evidence_matrix_jobs)
+            for job in jobs:
+                _schedule_evidence_matrix_job(str(job.get("_id") or ""))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            current_app.logger.exception("Unable to recover Evidence Matrix jobs")
+        await asyncio.sleep(interval_seconds)
+
+
+async def _run_usage_automation_worker(interval_seconds: float) -> None:
+    worker_id = f"usage-automation-{uuid.uuid4()}"
+    while True:
+        try:
+            await run_usage_automation_cycle(worker_id=worker_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            current_app.logger.exception("Unable to process Usage report automation")
         await asyncio.sleep(interval_seconds)
 
 
@@ -10987,6 +11176,7 @@ async def usage_analytics(auth_claims: dict[str, Any]):
             model=str(request.args.get("model") or "").strip(),
             profile_id=str(request.args.get("profile_id") or "").strip(),
             route_type=str(request.args.get("route_type") or "").strip(),
+            agent_mode=str(request.args.get("agent_mode") or "").strip(),
             file_type=str(request.args.get("file_type") or "").strip(),
             document_scope=str(request.args.get("document_scope") or "").strip(),
         )
@@ -11009,6 +11199,7 @@ async def export_usage_analytics_csv(auth_claims: dict[str, Any]):
             provider=str(request.args.get("provider") or "").strip(),
             model=str(request.args.get("model") or "").strip(),
             route_type=str(request.args.get("route_type") or "").strip(),
+            agent_mode=str(request.args.get("agent_mode") or "").strip(),
         )
         response = await make_response("\ufeff" + content)
         response.headers["Content-Type"] = "text/csv; charset=utf-8"
@@ -11041,6 +11232,33 @@ async def export_audio_usage_analytics_csv(auth_claims: dict[str, Any]):
         return error_response(error, "/usage-analytics/audio-export.csv")
 
 
+@bp.get("/usage-analytics/export.xlsx")
+@authenticated
+async def export_usage_analytics_xlsx(auth_claims: dict[str, Any]):
+    try:
+        _scope, query, start, end, _bucket = _usage_report_context(auth_claims)
+        content = await asyncio.to_thread(
+            usage_cost_xlsx,
+            query,
+            agent_id=str(request.args.get("agent_id") or "").strip(),
+            provider=str(request.args.get("provider") or "").strip(),
+            model=str(request.args.get("model") or "").strip(),
+            route_type=str(request.args.get("route_type") or "").strip(),
+            agent_mode=str(request.args.get("agent_mode") or "").strip(),
+        )
+        response = await make_response(content)
+        response.headers["Content-Type"] = (
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="usage-cost-{start.date()}-{end.date()}.xlsx"'
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except Exception as error:
+        return error_response(error, "/usage-analytics/export.xlsx")
+
+
 @bp.get("/usage-price-catalog")
 @authenticated
 async def get_usage_price_catalog(auth_claims: dict[str, Any]):
@@ -11051,6 +11269,203 @@ async def get_usage_price_catalog(auth_claims: dict[str, Any]):
         return jsonify({"profiles": [serialize_price_profile(item) for item in profiles]}), 200
     except Exception as error:
         return error_response(error, "/usage-price-catalog")
+
+
+def _validate_usage_automation_policy(document: dict[str, Any]) -> None:
+    if document["scope"] == "team" and not get_team_by_id(document["team_id"]):
+        raise AccessControlError("Team not found", status_code=404)
+    connection = get_mail_connection(document["mail_connection_id"])
+    if not connection or connection.get("enabled") is False:
+        raise AccessControlError("Automation mail profile is unavailable", status_code=400)
+    if str(connection.get("account_mode") or "shared") != "shared":
+        raise AccessControlError("Automation requires a shared mail profile", status_code=400)
+    if document["scope"] == "system" and mail_owner_scope(connection) != "system":
+        raise AccessControlError(
+            "System automation requires a System Mail Profile",
+            status_code=400,
+        )
+    if document["scope"] == "team" and (
+        mail_owner_scope(connection) != "team"
+        or str(connection.get("team_id") or "") != document["team_id"]
+    ):
+        raise AccessControlError(
+            "Automation mail profile must belong to the selected Team",
+            status_code=400,
+        )
+    if not authorized_report_recipients(document):
+        raise AccessControlError(
+            "Select at least one active recipient who can view this report scope and has an email address",
+            status_code=400,
+        )
+
+
+@bp.get("/usage-automation/config")
+@authenticated
+async def get_usage_automation_config(auth_claims: dict[str, Any]):
+    try:
+        _require_system_admin(auth_claims)
+        database = get_database()
+        team_documents = [item for item in get_all_teams() if item.get("delete_at") is None]
+        teams = [
+            {"_id": str(item["_id"]), "name": str(item.get("name") or item["_id"])}
+            for item in team_documents
+        ]
+        user_team_ids: dict[str, list[str]] = {}
+        for team in team_documents:
+            for user_id in team.get("user_id") or []:
+                user_team_ids.setdefault(str(user_id), []).append(str(team["_id"]))
+        system_permission = database["permissions"].find_one(
+            {"name": "View system dashboard", "delete_at": None}, {"_id": 1}
+        ) or {}
+        team_permission = database["permissions"].find_one(
+            {"name": "View team dashboard", "delete_at": None}, {"_id": 1}
+        ) or {}
+        system_permission_id = str(system_permission.get("_id") or "")
+        team_permission_id = str(team_permission.get("_id") or "")
+        system_viewers: set[str] = set()
+        team_viewers: dict[str, set[str]] = {}
+        for permission_record in database["user_permission"].find(
+            {"delete_at": None}, {"user_id": 1, "team_id": 1, "permission_id": 1}
+        ):
+            user_id = str(permission_record.get("user_id") or "")
+            permission_ids = {str(item) for item in permission_record.get("permission_id") or []}
+            if system_permission_id and system_permission_id in permission_ids:
+                system_viewers.add(user_id)
+            if team_permission_id and team_permission_id in permission_ids:
+                team_viewers.setdefault(user_id, set()).add(
+                    str(permission_record.get("team_id") or "")
+                )
+        users = [
+            {
+                "_id": str(item["_id"]),
+                "name": " ".join(
+                    value
+                    for value in (
+                        str(item.get("first_name") or "").strip(),
+                        str(item.get("last_name") or "").strip(),
+                    )
+                    if value
+                ) or str(item.get("email") or item.get("ad_email") or item["_id"]),
+                "email": str(item.get("email") or item.get("ad_email") or ""),
+                "is_system_admin": item.get("is_sys_admin") is True,
+                "team_ids": user_team_ids.get(str(item["_id"]), []),
+                "can_view_system": item.get("is_sys_admin") is True
+                or str(item["_id"]) in system_viewers,
+                "report_team_ids": (
+                    [team["_id"] for team in teams]
+                    if item.get("is_sys_admin") is True
+                    else [
+                        team_id
+                        for team_id in user_team_ids.get(str(item["_id"]), [])
+                        if team_id in team_viewers.get(str(item["_id"]), set())
+                    ]
+                ),
+            }
+            for item in get_all_users()
+            if item.get("active", True) is True
+        ]
+        mail_profiles = []
+        team_names = {item["_id"]: item["name"] for item in teams}
+        for item in database["mail_connections"].find(
+            {"delete_at": None, "enabled": True, "account_mode": "shared"},
+            {"_id": 1, "name": 1, "email_address": 1, "provider": 1, "team_id": 1, "owner_scope": 1},
+        ).sort("name", 1):
+            team_id = str(item.get("team_id") or "")
+            owner_scope = mail_owner_scope(item)
+            if owner_scope not in {"system", "team"}:
+                continue
+            mail_profiles.append({
+                "_id": str(item["_id"]),
+                "name": str(item.get("name") or item.get("email_address") or item["_id"]),
+                "email_address": str(item.get("email_address") or ""),
+                "provider": str(item.get("provider") or "generic"),
+                "team_id": team_id,
+                "owner_scope": owner_scope,
+                "team_name": (
+                    "System" if owner_scope == "system" else team_names.get(team_id, "Unknown Team")
+                ),
+            })
+        return jsonify({"teams": teams, "users": users, "mail_profiles": mail_profiles}), 200
+    except Exception as error:
+        return error_response(error, "/usage-automation/config")
+
+
+@bp.get("/usage-automation/policies")
+@authenticated
+async def get_usage_automation_policies(auth_claims: dict[str, Any]):
+    try:
+        _require_system_admin(auth_claims)
+        return jsonify({
+            "policies": [serialize_usage_automation(item) for item in list_usage_automation_policies()],
+            "runs": [serialize_usage_automation(item) for item in list_usage_automation_runs(limit=100)],
+            "alerts": [serialize_usage_automation(item) for item in list_usage_automation_alerts(limit=100)],
+        }), 200
+    except Exception as error:
+        return error_response(error, "/usage-automation/policies")
+
+
+@bp.post("/usage-automation/policies")
+@authenticated
+async def create_usage_automation(auth_claims: dict[str, Any]):
+    try:
+        actor = _require_system_admin(auth_claims)
+        document = normalize_usage_automation_policy(
+            await request.get_json(), actor_id=str(actor.get("_id") or "")
+        )
+        _validate_usage_automation_policy(document)
+        return jsonify({"policy": serialize_usage_automation(create_usage_automation_policy(document))}), 201
+    except Exception as error:
+        return error_response(error, "/usage-automation/policies")
+
+
+@bp.put("/usage-automation/policies/<policy_id>")
+@authenticated
+async def edit_usage_automation(auth_claims: dict[str, Any], policy_id: str):
+    try:
+        actor = _require_system_admin(auth_claims)
+        existing = get_usage_automation_policy(policy_id)
+        if not existing:
+            raise AccessControlError("Automation policy not found", status_code=404)
+        document = normalize_usage_automation_policy(
+            await request.get_json(),
+            actor_id=str(actor.get("_id") or ""),
+            existing=existing,
+        )
+        _validate_usage_automation_policy(document)
+        updated = update_usage_automation_policy(policy_id, document)
+        return jsonify({"policy": serialize_usage_automation(updated or {})}), 200
+    except Exception as error:
+        return error_response(error, "/usage-automation/policies/<policy_id>")
+
+
+@bp.delete("/usage-automation/policies/<policy_id>")
+@authenticated
+async def remove_usage_automation(auth_claims: dict[str, Any], policy_id: str):
+    try:
+        actor = _require_system_admin(auth_claims)
+        if not delete_usage_automation_policy(policy_id, actor_id=str(actor.get("_id") or "")):
+            raise AccessControlError("Automation policy not found", status_code=404)
+        return jsonify({"success": True}), 200
+    except Exception as error:
+        return error_response(error, "/usage-automation/policies/<policy_id>")
+
+
+@bp.post("/usage-automation/policies/<policy_id>/run")
+@authenticated
+async def run_usage_automation_now(auth_claims: dict[str, Any], policy_id: str):
+    try:
+        _require_system_admin(auth_claims)
+        policy = get_usage_automation_policy(policy_id)
+        if not policy or policy.get("enabled") is not True:
+            raise AccessControlError("Enabled automation policy not found", status_code=404)
+        sent = await run_usage_automation_policy_now(policy)
+        return jsonify({
+            "sent": sent,
+            "policy": serialize_usage_automation(get_usage_automation_policy(policy_id) or policy),
+            "message": "Report sent. Review Run history for delivery details.",
+        }), 200
+    except Exception as error:
+        return error_response(error, "/usage-automation/policies/<policy_id>/run")
 
 
 @bp.post("/usage-price-catalog")
@@ -11092,6 +11507,185 @@ async def retire_usage_price_profile(auth_claims: dict[str, Any], profile_id: st
         return jsonify({"success": "Price profile retired"}), 200
     except Exception as error:
         return error_response(error, "/usage-price-catalog/<profile_id>/retire")
+
+
+@bp.get("/usage-chargeback")
+@authenticated
+async def get_usage_chargeback(auth_claims: dict[str, Any]):
+    try:
+        _require_system_admin(auth_claims)
+        settings = await asyncio.to_thread(get_chargeback_settings)
+        timezone_name = str(settings.get("timezone") or "UTC")
+        now = datetime.now(timezone.utc)
+        default_month = now.astimezone(ZoneInfo(timezone_name)).strftime("%Y-%m")
+        selected_month = str(request.args.get("month") or default_month)
+        summary, fx_rates, periods, missing = await asyncio.gather(
+            asyncio.to_thread(build_chargeback_summary, selected_month, now=now, settings=settings),
+            asyncio.to_thread(list_fx_rates),
+            asyncio.to_thread(list_chargeback_periods),
+            asyncio.to_thread(
+                list_missing_price_mappings,
+                start=now - timedelta(days=90),
+                end=now,
+            ),
+        )
+        teams = [
+            {"_id": str(item.get("_id")), "name": str(item.get("name") or item.get("_id"))}
+            for item in get_all_teams()
+            if item.get("delete_at") is None
+        ]
+        return jsonify({
+            "settings": serialize_chargeback(settings),
+            "summary": serialize_chargeback(summary),
+            "fx_rates": [serialize_chargeback(item) for item in fx_rates],
+            "periods": [serialize_chargeback(item) for item in periods],
+            "missing_price_mappings": [serialize_chargeback(item) for item in missing],
+            "teams": teams,
+        }), 200
+    except AccessControlError as error:
+        return error_response(error, "/usage-chargeback")
+    except ValueError as error:
+        return error_response(AccessControlError(str(error), status_code=400), "/usage-chargeback")
+    except Exception as error:
+        return error_response(error, "/usage-chargeback")
+
+
+@bp.put("/usage-chargeback/settings")
+@authenticated
+async def update_usage_chargeback_settings(auth_claims: dict[str, Any]):
+    try:
+        actor = _require_system_admin(auth_claims)
+        payload = await request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            raise AccessControlError("Chargeback settings must be an object", status_code=400)
+        team_ids = {
+            str(item.get("_id"))
+            for item in get_all_teams()
+            if item.get("delete_at") is None
+        }
+        document = normalize_chargeback_settings(
+            payload,
+            actor_id=str(actor.get("_id") or ""),
+            known_team_ids=team_ids,
+        )
+        saved = await asyncio.to_thread(
+            save_chargeback_settings,
+            document,
+            actor_id=str(actor.get("_id") or ""),
+        )
+        return jsonify({"settings": serialize_chargeback(saved)}), 200
+    except AccessControlError as error:
+        return error_response(error, "/usage-chargeback/settings")
+    except ValueError as error:
+        return error_response(AccessControlError(str(error), status_code=400), "/usage-chargeback/settings")
+    except Exception as error:
+        return error_response(error, "/usage-chargeback/settings")
+
+
+@bp.post("/usage-chargeback/fx-rates")
+@authenticated
+async def add_usage_chargeback_fx_rate(auth_claims: dict[str, Any]):
+    try:
+        actor = _require_system_admin(auth_claims)
+        payload = await request.get_json(silent=True) or {}
+        if not isinstance(payload, dict):
+            raise AccessControlError("FX rate must be an object", status_code=400)
+        document = await asyncio.to_thread(
+            create_fx_rate,
+            payload,
+            actor_id=str(actor.get("_id") or ""),
+        )
+        return jsonify({"fx_rate": serialize_chargeback(document)}), 201
+    except AccessControlError as error:
+        return error_response(error, "/usage-chargeback/fx-rates")
+    except ValueError as error:
+        return error_response(AccessControlError(str(error), status_code=400), "/usage-chargeback/fx-rates")
+    except Exception as error:
+        return error_response(error, "/usage-chargeback/fx-rates")
+
+
+@bp.post("/usage-chargeback/fx-rates/<rate_id>/retire")
+@authenticated
+async def retire_usage_chargeback_fx_rate(auth_claims: dict[str, Any], rate_id: str):
+    try:
+        actor = _require_system_admin(auth_claims)
+        retired = await asyncio.to_thread(
+            retire_fx_rate,
+            rate_id,
+            actor_id=str(actor.get("_id") or ""),
+        )
+        if not retired:
+            raise AccessControlError("Active FX rate not found", status_code=404)
+        return jsonify({"success": True}), 200
+    except Exception as error:
+        return error_response(error, "/usage-chargeback/fx-rates/<rate_id>/retire")
+
+
+@bp.post("/usage-chargeback/periods/close")
+@authenticated
+async def close_usage_chargeback(auth_claims: dict[str, Any]):
+    try:
+        actor = _require_system_admin(auth_claims)
+        payload = await request.get_json(silent=True) or {}
+        document = await asyncio.to_thread(
+            close_chargeback_period,
+            str(payload.get("month") or ""),
+            confirmation=str(payload.get("confirmation") or ""),
+            actor_id=str(actor.get("_id") or ""),
+        )
+        return jsonify({"period": serialize_chargeback(document)}), 201
+    except AccessControlError as error:
+        return error_response(error, "/usage-chargeback/periods/close")
+    except ValueError as error:
+        return error_response(AccessControlError(str(error), status_code=400), "/usage-chargeback/periods/close")
+    except Exception as error:
+        return error_response(error, "/usage-chargeback/periods/close")
+
+
+@bp.post("/usage-chargeback/periods/<period_id>/void")
+@authenticated
+async def void_usage_chargeback(auth_claims: dict[str, Any], period_id: str):
+    try:
+        actor = _require_system_admin(auth_claims)
+        payload = await request.get_json(silent=True) or {}
+        changed = await asyncio.to_thread(
+            void_chargeback_period,
+            period_id,
+            reason=str(payload.get("reason") or ""),
+            confirmation=str(payload.get("confirmation") or ""),
+            actor_id=str(actor.get("_id") or ""),
+        )
+        if not changed:
+            raise AccessControlError("Closed chargeback period not found", status_code=404)
+        return jsonify({"success": True}), 200
+    except AccessControlError as error:
+        return error_response(error, "/usage-chargeback/periods/<period_id>/void")
+    except ValueError as error:
+        return error_response(AccessControlError(str(error), status_code=400), "/usage-chargeback/periods/<period_id>/void")
+    except Exception as error:
+        return error_response(error, "/usage-chargeback/periods/<period_id>/void")
+
+
+@bp.get("/usage-chargeback/periods/<period_id>/export.xlsx")
+@authenticated
+async def export_usage_chargeback(auth_claims: dict[str, Any], period_id: str):
+    try:
+        _require_system_admin(auth_claims)
+        period = await asyncio.to_thread(get_chargeback_period, period_id)
+        if not period:
+            raise AccessControlError("Chargeback period not found", status_code=404)
+        content = await asyncio.to_thread(chargeback_finance_xlsx, period)
+        response = await make_response(content)
+        response.headers["Content-Type"] = (
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="chargeback-{period.get("period_key")}-r{period.get("revision")}.xlsx"'
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except Exception as error:
+        return error_response(error, "/usage-chargeback/periods/<period_id>/export.xlsx")
 
 
 @bp.get("/get_usage")
@@ -11467,6 +12061,56 @@ async def update_own_profile(auth_claims: dict[str, Any]):
         return error_response(error, "/auth/profile")
 
 
+@bp.get("/ui/branding")
+async def get_public_ui_branding():
+    return jsonify(serialize_system_branding(get_system_branding())), 200
+
+
+@bp.get("/ui/branding/logo")
+async def get_public_ui_logo():
+    branding = get_system_branding() or {}
+    logo = branding.get("logo")
+    if not logo:
+        abort(404)
+    response = await make_response(bytes(logo))
+    response.headers["Content-Type"] = str(branding.get("logo_content_type") or "image/png")
+    response.headers["Cache-Control"] = "public, max-age=3600"
+    response.headers["ETag"] = f'"{branding.get("logo_sha256") or "logo"}"'
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@bp.put("/admin/ui/branding/logo")
+@authenticated
+async def update_system_ui_logo(auth_claims: dict[str, Any]):
+    try:
+        actor = _require_system_admin(auth_claims)
+        files = await request.files
+        uploaded = files.get("file")
+        if not uploaded:
+            raise AccessControlError("Select a logo image", status_code=400)
+        try:
+            branding = save_system_logo(
+                uploaded.read(), actor_id=str(actor.get("_id") or "")
+            )
+        except ValueError as validation_error:
+            raise AccessControlError(str(validation_error), status_code=400) from validation_error
+        return jsonify(serialize_system_branding(branding)), 200
+    except Exception as error:
+        return error_response(error, "/admin/ui/branding/logo")
+
+
+@bp.delete("/admin/ui/branding/logo")
+@authenticated
+async def reset_system_ui_logo(auth_claims: dict[str, Any]):
+    try:
+        actor = _require_system_admin(auth_claims)
+        delete_system_logo(actor_id=str(actor.get("_id") or ""))
+        return jsonify(serialize_system_branding(get_system_branding())), 200
+    except Exception as error:
+        return error_response(error, "/admin/ui/branding/logo")
+
+
 @bp.post("/create_team")
 @authenticated
 async def create_team(auth_claims: dict[str, Any]):
@@ -11478,7 +12122,8 @@ async def create_team(auth_claims: dict[str, Any]):
             normalized_team_name = str(team_name).strip()
             agent_config = {"temperature": 0.2, "seed": None,
                             "min_search_score": 0, "max_search_results": 2, "max_tokens": 1024,
-                            "llm_profile_id": DEFAULT_LLM_PROFILE_ID}
+                            "llm_profile_id": DEFAULT_LLM_PROFILE_ID,
+                            "agent_mode": KNOWLEDGE_MODE}
             default_prompt = {
                 "role": "",
                 "task": "",
@@ -11601,9 +12246,15 @@ async def insert_user_function(auth_claims: dict[str, Any]):
         last_name = body.get("last_name", None)
         tel = body.get("tel", None)
         employee_id = body.get("employee_id", None)
-        insert_user(email, ad_email, first_name, last_name,
+        _result, user_id = insert_user(email, ad_email, first_name, last_name,
                     employee_id, tel, True, False)
+        _assign_new_commercial_user(
+            user_id,
+            actor_id=str((_application_user_for_claims(auth_claims) or {}).get("_id") or ""),
+        )
         return jsonify({"success": f"Insert user success"}), 200
+    except NamedSeatError as error_txt:
+        return jsonify({"error": str(error_txt), "code": "named_user_capacity_reached"}), 409
     except Exception as error_txt:
         return error_response(error_txt, "/insert_user")
 
@@ -11614,7 +12265,13 @@ async def delete_user(auth_claims: dict[str, Any]):
     try:
         body = await request.get_json()
         user_id = body.get("user_id", None)
-        _require_user_management_target(auth_claims, str(user_id or ""), destructive=True)
+        actor, _target = _require_user_management_target(
+            auth_claims, str(user_id or ""), destructive=True
+        )
+        if is_bootstrap_exempt(str(user_id or "")):
+            raise NamedSeatError(
+                "Transfer the bootstrap administrator exemption before deleting this user"
+            )
         user_per_list = get_user_permission_by_user_id(user_id)
         if user_per_list:
             for user_per in user_per_list:
@@ -11631,8 +12288,15 @@ async def delete_user(auth_claims: dict[str, Any]):
                 user_in_team = team.get("user_id").copy()
                 user_in_team.remove(user_id)
                 update_team(team_id=team.get("_id"), user_id=user_in_team)
+        if has_named_seat(str(user_id or "")):
+            revoke_named_seat(
+                str(user_id),
+                actor_id=str(actor.get("_id") or auth_claims.get("application_user_id") or ""),
+            )
         delete_user_by_id(user_id)
         return jsonify({"success": f"Delete user success"}), 200
+    except NamedSeatError as error_txt:
+        return jsonify({"error": str(error_txt), "code": "named_user_seat_conflict"}), 409
     except Exception as error_txt:
         return error_response(error_txt, "/delete_user")
 
@@ -11847,6 +12511,10 @@ async def approve_users(auth_claims: dict[str, Any]):
             else:
                 result, user_id = insert_user(
                     user["email"], user["ad_email"], user["first_name"], user["last_name"], user["employee_id"], user["tel"], True, False)
+            _assign_new_commercial_user(
+                str(user_id),
+                actor_id=str((_application_user_for_claims(auth_claims) or {}).get("_id") or ""),
+            )
             mod_user = user.copy()
             mod_user.pop('__temp_id')
             waiting_user_list.remove(mod_user)
@@ -11860,6 +12528,8 @@ async def approve_users(auth_claims: dict[str, Any]):
         update_team(team_id=team_id, user_id=user_id_list,
                     waiting_approve=waiting_user_list)
         return jsonify({"success": f"Approve users success"}), 200
+    except NamedSeatError as error_txt:
+        return jsonify({"error": str(error_txt), "code": "named_user_capacity_reached"}), 409
     except Exception as error_txt:
         return error_response(error_txt, "/approve_users")
 
@@ -12133,6 +12803,11 @@ async def edit_agent(auth_claims: dict[str, Any]):
                 "Start a private revision before editing an active Agent",
                 status_code=409,
             )
+        if current_agent.get("catalog_upgrade_request_id"):
+            raise AccessControlError(
+                "Catalog upgrade revisions are review-only. Reject this upgrade and create a new plan instead of editing it.",
+                status_code=409,
+            )
         agent_name = body.get("agent_name", None)
         agent_config = _validate_agent_model_config(body.get("config", None))
         _validate_agent_mcp_connections(
@@ -12220,6 +12895,11 @@ async def publish_agent_revision_route(
             raise AccessControlError("Agent revision not found", status_code=404)
         if str(revision.get("revision_of") or "") != agent_id:
             raise AccessControlError("Revision does not belong to this Agent", status_code=409)
+        if revision.get("catalog_upgrade_request_id"):
+            raise AccessControlError(
+                "Approve this revision from Agent Catalog after review and Playground testing",
+                status_code=409,
+            )
         if is_expired_agent_draft(revision):
             delete_agent_cascade(revision_id, reason="revision_expired")
             raise AccessControlError("Agent revision has expired", status_code=410)
@@ -12272,11 +12952,32 @@ async def delete_agent(auth_claims: dict[str, Any]):
         )
         if str(agent_id or "") not in {str(item) for item in (team.get("agent_id") or [])}:
             raise AccessControlError("Agent does not belong to this team", status_code=404)
+        pending_agent = get_agent_by_id(str(agent_id or ""))
+        if pending_agent and pending_agent.get("catalog_upgrade_request_id"):
+            raise AccessControlError(
+                "Reject this upgrade from Agent Catalog instead of deleting its revision",
+                status_code=409,
+            )
         delete_agent_cascade(
             str(agent_id),
             reason="user_deleted",
             actor_id=str(actor.get("_id") or ""),
         )
+        removed_installations = deactivate_installations_for_agent(
+            str(agent_id),
+            actor_id=str(actor.get("_id") or ""),
+            reason="team_agent_deleted",
+        )
+        if removed_installations:
+            get_database()["agent_lifecycle_audit"].insert_one({
+                "_id": str(uuid.uuid4()),
+                "event_type": "catalog_installation_removed",
+                "agent_id": str(agent_id),
+                "installation_count": removed_installations,
+                "actor_id": str(actor.get("_id") or ""),
+                "team_id": str(team_id or ""),
+                "created_at": datetime.now(timezone.utc),
+            })
         return jsonify({"success": f"Delete agent success"}), 200
     except Exception as error_txt:
         return error_response(error_txt, "/delete_agent")
@@ -12501,11 +13202,12 @@ async def run_agent_playground(
     context: dict[str, Any] = {}
     trace_steps: list[dict[str, Any]] = []
     run_id = ""
-    runtime = "legacy"
+    agent_mode = KNOWLEDGE_MODE
     configuration_snapshot: dict[str, Any] = {}
     started = time.perf_counter()
     failure_stage = "setup"
-    playground_mail_mode = "test"
+    playground_execution_mode = "test"
+    playground_live_permission = "ask"
     try:
         body = await request.get_json(silent=True) or {}
         if not isinstance(body, dict):
@@ -12515,11 +13217,26 @@ async def run_agent_playground(
                 "Playground safe mode cannot be disabled; use a scoped write approval instead",
                 status_code=409,
             )
-        playground_mail_mode = str(body.get("mail_mode") or "test").lower()
-        if playground_mail_mode not in {"test", "live"}:
+        playground_execution_mode = str(body.get("execution_mode") or "test").lower()
+        if playground_execution_mode not in {"test", "live"}:
             raise AccessControlError(
-                "Playground mail mode must be either 'test' or 'live'",
+                "Playground execution mode must be either 'test' or 'live'",
                 status_code=400,
+            )
+        playground_live_permission = str(body.get("live_permission") or "ask").lower()
+        if playground_live_permission not in {"ask", "full_access"}:
+            raise AccessControlError(
+                "Playground live permission must be either 'ask' or 'full_access'",
+                status_code=400,
+            )
+        if (
+            playground_execution_mode == "live"
+            and playground_live_permission == "ask"
+            and str(body.get("approval_confirmation") or "") != "ALLOW THIS LIVE RUN"
+        ):
+            raise AccessControlError(
+                "Confirm this Live run before allowing a write action",
+                status_code=409,
             )
         _actor, team = _require_team_access(
             auth_claims, team_id, permission="Manage agents"
@@ -12574,14 +13291,14 @@ async def run_agent_playground(
             "usage_request_id": body.get("usage_request_id"),
             "attachments": body.get("attachments"),
             "document_attachment_ids": body.get("document_attachment_ids"),
+            "audio_attachment_ids": body.get("audio_attachment_ids"),
             "evidence_matrix": body.get("evidence_matrix", False),
             "attachment_evidence_scope": body.get("attachment_evidence_scope"),
         }
         _prepare_usage_request(request_payload, context)
+        await _apply_audio_attachment_context(request_payload, context, trusted_claims)
         _apply_agent_llm_profile(context, agent_id, agent_document=agent)
-        runtime = "langgraph" if _use_langgraph_runtime(
-            agent_id, agent_document=agent
-        ) else "legacy"
+        agent_mode = _effective_agent_mode(config)
         configuration_snapshot = _playground_configuration_snapshot(agent, context, access)
         await _enforce_llm_quota(
             trusted_claims, context, request_payload, workload="chat"
@@ -12601,7 +13318,7 @@ async def run_agent_playground(
             context,
             vision_enabled=context["overrides"].get("_agent_image_input_enabled", False),
             vision_available=CONFIG_CHAT_VISION_APPROACH in current_app.config,
-            use_langgraph_runtime=runtime == "langgraph",
+            use_agentic_mode=agent_mode == AGENTIC_MODE,
             select_vision_from_attachments=True,
         )
         await _apply_temporary_attachment_retrieval(
@@ -12616,9 +13333,9 @@ async def run_agent_playground(
                 else CONFIG_CHAT_APPROACH
             ],
         )
-        if playground_mail_mode == "live" and runtime != "langgraph":
+        if playground_execution_mode == "live" and agent_mode != AGENTIC_MODE:
             raise AccessControlError(
-                "Live mail sending is available only for LangGraph Agents",
+                "Live Integration execution is available only for Agentic Agents",
                 status_code=409,
             )
         trace_steps = [
@@ -12636,17 +13353,20 @@ async def run_agent_playground(
         trace_steps.append(
             _playground_trace_step(
                 "mode",
-                "Mail mode",
-                status="info" if playground_mail_mode == "test" else "success",
+                "Integration execution",
+                status="info" if playground_execution_mode == "test" else "success",
                 summary=(
-                    "Test mode simulates Mail Send without contacting the provider"
-                    if playground_mail_mode == "test"
-                    else "Live mode executes Mail Send through the configured provider"
+                    "Test mode simulates supported write actions and blocks unsupported writes"
+                    if playground_execution_mode == "test"
+                    else "Live Ask allows one approved write action for this run"
+                    if playground_live_permission == "ask"
+                    else "Live Full access allows configured write actions for this run"
                 ),
                 details={
-                    "source": "mail",
+                    "source": "integrations",
                     "risk_level": "write",
-                    "automatic": playground_mail_mode == "test",
+                    "automatic": playground_execution_mode == "test"
+                    or playground_live_permission == "full_access",
                 },
             )
         )
@@ -12675,15 +13395,16 @@ async def run_agent_playground(
             execution_context="playground",
         )
         await mode_audit.emit(
-            "playground_mail_mode_selected",
-            source="mail",
+            "playground_execution_mode_selected",
+            source="integrations",
             details={
-                "mode": playground_mail_mode,
-                "provider_side_effects": playground_mail_mode == "live",
+                "mode": playground_execution_mode,
+                "live_permission": playground_live_permission,
+                "provider_side_effects": playground_execution_mode == "live",
             },
         )
 
-        if runtime == "langgraph":
+        if agent_mode == AGENTIC_MODE:
             agent_runtime = await create_agent_runtime(
                 agent_id=agent_id,
                 team_id=team_id,
@@ -12695,13 +13416,23 @@ async def run_agent_playground(
                     "run_id": run_id,
                     "execution_context": "playground",
                     "agent_lifecycle": "draft",
-                    "playground_mail_mode": playground_mail_mode,
+                    "playground_execution_mode": playground_execution_mode,
+                    "playground_live_permission": playground_live_permission,
                 },
                 agent_document=agent,
                 allow_draft=True,
                 allowed_risk_levels=frozenset({"read", "render", "write"}),
-                allowed_write_source_prefixes=frozenset({"mail"}),
-                max_approved_write_calls=None,
+                allowed_write_source_prefixes=(
+                    frozenset({"mail"})
+                    if playground_execution_mode == "test"
+                    else frozenset({"mail", "external_api", "messaging", "documents", "mcp"})
+                ),
+                max_approved_write_calls=(
+                    None
+                    if playground_execution_mode == "test"
+                    or playground_live_permission == "full_access"
+                    else 1
+                ),
             )
             result = await agent_runtime.run(messages)
             trace_steps.extend(_playground_runtime_trace(result.get("execution_trace")))
@@ -12719,6 +13450,8 @@ async def run_agent_playground(
                 )
             }
             mail_send_failures: list[str] = []
+            other_write_failures: list[str] = []
+            simulated_write_sources: list[str] = []
             for event in result.get("tool_trace") or []:
                 if not isinstance(event, dict):
                     continue
@@ -12745,6 +13478,24 @@ async def run_agent_playground(
                     mail_send_failures.append(
                         _playground_mail_failure_reason(event)
                     )
+                elif (
+                    str(event.get("risk_level") or "") == "write"
+                    and event.get("is_error")
+                ):
+                    source = str(event.get("source") or "integration").split(":", 1)[0]
+                    other_write_failures.append(
+                        f"{source.replace('_', ' ').title()} write was "
+                        + ("blocked by Playground policy" if event.get("policy_denied") else "not completed")
+                    )
+                if str(event.get("risk_level") or "") == "write" and not event.get("is_error"):
+                    try:
+                        write_result = json.loads(str(event.get("output") or "{}"))
+                    except (json.JSONDecodeError, TypeError):
+                        write_result = {}
+                    if write_result.get("simulated") is True:
+                        simulated_write_sources.append(
+                            str(event.get("source") or "integration").split(":", 1)[0]
+                        )
                 if event.get("source") == "rag" and not event.get("is_error"):
                     try:
                         rag_result = json.loads(str(event.get("output") or "{}"))
@@ -12754,21 +13505,41 @@ async def run_agent_playground(
                             "Unable to parse Playground RAG citations for Agent %s",
                             agent_id,
                         )
-            if mail_send_failures:
-                unique_failures = list(dict.fromkeys(mail_send_failures))
+            if mail_send_failures or other_write_failures:
+                unique_failures = list(
+                    dict.fromkeys([*mail_send_failures, *other_write_failures])
+                )
                 trace_steps.append(
                     _playground_trace_step(
                         "integration",
-                        "Mail Send failed",
+                        "Write action failed",
                         status="error",
                         summary="; ".join(unique_failures)[:300],
-                        details={"source": "mail", "risk_level": "write"},
+                        details={"source": "integrations", "risk_level": "write"},
                     )
                 )
                 answer_content = (
-                    "Email was not sent. "
+                    "One or more write actions were not completed. "
                     + "; ".join(unique_failures)
-                    + ". Review the Mail Binding or select Trace for details."
+                    + ". Review Trace and the Integration policy for details."
+                )
+            elif simulated_write_sources:
+                simulated_labels = ", ".join(
+                    value.replace("_", " ").title()
+                    for value in dict.fromkeys(simulated_write_sources)
+                )
+                trace_steps.append(
+                    _playground_trace_step(
+                        "integration",
+                        "Write action simulated",
+                        status="info",
+                        summary=f"Validated without external side effects: {simulated_labels}"[:300],
+                        details={"source": "integrations", "risk_level": "write"},
+                    )
+                )
+                answer_content = (
+                    "Test simulation completed. No external write was performed. "
+                    "Review Trace for the validated Integration call."
                 )
             else:
                 answer_content = str(result.get("content") or "")
@@ -12814,13 +13585,13 @@ async def run_agent_playground(
                         "knowledge",
                         "Knowledge retrieval",
                         status="info",
-                        summary="Legacy runtime reports retrieval and model execution as one boundary",
+                        summary="Knowledge mode reports retrieval and model execution as one boundary",
                     ),
                     _playground_trace_step(
                         "llm",
                         "LLM response",
                         status="info",
-                        summary="Legacy runtime does not expose per-iteration timing",
+                        summary="Knowledge mode does not expose per-iteration timing",
                     ),
                 ]
             )
@@ -12861,10 +13632,11 @@ async def run_agent_playground(
             )
         )
         diagnostics = {
-            "runtime": runtime,
+            "agent_mode": agent_mode,
             "safe_mode": True,
-            "mail_mode": playground_mail_mode,
-            "legacy_boundary": "prompt_rag_only" if runtime == "legacy" else None,
+            "execution_mode": playground_execution_mode,
+            "live_permission": playground_live_permission,
+            "knowledge_boundary": "prompt_rag_only" if agent_mode == KNOWLEDGE_MODE else None,
             "model": str(context["overrides"].get("_llm_model") or "unknown"),
             "profile_id": str(context["overrides"].get("_llm_profile_id") or ""),
             "route_type": str(context["overrides"].get("_llm_route_type") or "unknown"),
@@ -12887,22 +13659,45 @@ async def run_agent_playground(
         return response, 200
     except Exception as error_txt:
         await _finish_usage_reservation(context, state="released")
+        upstream_diagnostic = (
+            gateway_error_diagnostic(error_txt)
+            if failure_stage == "agent_runtime"
+            else None
+        )
         if trace_steps and run_id:
+            failure_summary = (
+                f"{failure_stage.replace('_', ' ').title()} · {type(error_txt).__name__}"
+            )
+            failure_details: dict[str, Any] = {}
+            if upstream_diagnostic and (
+                upstream_diagnostic.get("http_status") is not None
+                or upstream_diagnostic.get("correlation_ids")
+            ):
+                if upstream_diagnostic.get("http_status") is not None:
+                    failure_summary += f" · HTTP {upstream_diagnostic['http_status']}"
+                failure_summary += f" · {upstream_diagnostic['code']}"
+                failure_details = {
+                    "error_code": upstream_diagnostic["code"],
+                    "http_status": upstream_diagnostic.get("http_status"),
+                    "correlation_ids": upstream_diagnostic.get("correlation_ids") or {},
+                }
             trace_steps.append(
                 _playground_trace_step(
                     "llm" if failure_stage == "agent_runtime" else "system",
                     "LLM request failed" if failure_stage == "agent_runtime" else "Playground run failed",
                     status="error",
-                    summary=f"{failure_stage.replace('_', ' ').title()} · {type(error_txt).__name__}",
+                    summary=failure_summary,
+                    details=failure_details,
                 )
             )
             payload = {
                 **error_dict(error_txt),
                 "diagnostics": {
-                    "runtime": runtime,
+                    "agent_mode": agent_mode,
                     "safe_mode": True,
-                    "mail_mode": playground_mail_mode,
-                    "legacy_boundary": "prompt_rag_only" if runtime == "legacy" else None,
+                    "execution_mode": playground_execution_mode,
+                    "live_permission": playground_live_permission,
+                    "knowledge_boundary": "prompt_rag_only" if agent_mode == KNOWLEDGE_MODE else None,
                     "model": str(context.get("overrides", {}).get("_llm_model") or "unknown"),
                     "profile_id": str(context.get("overrides", {}).get("_llm_profile_id") or ""),
                     "route_type": str(context.get("overrides", {}).get("_llm_route_type") or "unknown"),
@@ -12920,6 +13715,19 @@ async def run_agent_playground(
                     "run_id": run_id,
                 },
             }
+            if upstream_diagnostic and upstream_diagnostic.get("http_status") is not None:
+                payload["error"] = (
+                    "LLM provider request failed "
+                    f"({upstream_diagnostic['code']}, HTTP {upstream_diagnostic['http_status']}). "
+                    f"Run ID: {run_id}"
+                )
+                current_app.logger.warning(
+                    "Playground run %s upstream diagnostic: code=%s status=%s correlations=%s",
+                    run_id,
+                    upstream_diagnostic["code"],
+                    upstream_diagnostic.get("http_status"),
+                    upstream_diagnostic.get("correlation_ids") or {},
+                )
             current_app.logger.exception(
                 "Playground run %s failed during %s", run_id, failure_stage
             )
@@ -12956,6 +13764,7 @@ def _serialize_catalog_item(
     *,
     team_id: str | None = None,
     include_governance: bool = False,
+    include_upgrade_details: bool = False,
 ) -> dict[str, Any]:
     latest_version = int(item.get("latest_version") or 1)
     version = get_catalog_version(str(item.get("_id") or ""), latest_version) or {}
@@ -12971,6 +13780,16 @@ def _serialize_catalog_item(
     installation = (
         get_active_installation(str(item.get("_id") or ""), team_id)
         if team_id
+        else None
+    )
+    open_upgrade = (
+        get_open_upgrade_request(str(item.get("_id") or ""), team_id)
+        if team_id and installation and include_upgrade_details
+        else None
+    )
+    applied_upgrade = (
+        get_latest_applied_upgrade(str(item.get("_id") or ""), team_id)
+        if team_id and installation and include_upgrade_details
         else None
     )
     result = {
@@ -12997,11 +13816,24 @@ def _serialize_catalog_item(
         "installed_version": int((installation or {}).get("version") or 0) or None,
         "update_available": bool(installation and int(installation.get("version") or 0) < latest_version),
         "installed_agent_id": str((installation or {}).get("installed_agent_id") or "") or None,
+        "upgrade_request": public_upgrade_request(open_upgrade),
+        "rollback_available": applied_upgrade is not None,
+        "rollback_request_id": str((applied_upgrade or {}).get("_id") or "") or None,
+        "rollback_upgrade": public_upgrade_request(applied_upgrade),
         "updated_at": item.get("updated_at"),
+        "icon_data_url": str((((version.get("snapshot") or {}).get("config") or {}).get("appearance") or {}).get("icon_data_url") or ""),
     }
     if include_governance:
         result["source_agent_id"] = str(item.get("source_agent_id") or "")
         result["allowed_team_ids"] = [str(value) for value in item.get("allowed_team_ids") or []]
+        result["active_installations"] = active_installation_count(str(item.get("_id") or ""))
+        if publisher_type == "system":
+            snapshot = version.get("snapshot") or {}
+            result["editable_agent"] = {
+                "agent_name": str(snapshot.get("agent_name") or item.get("name") or ""),
+                "prompt": copy.deepcopy(snapshot.get("prompt") or {}),
+                "config": copy.deepcopy(snapshot.get("config") or {}),
+            }
     return result
 
 
@@ -13012,9 +13844,21 @@ async def get_agent_catalog(auth_claims: dict[str, Any]):
         team_id = str(request.args.get("team_id") or "").strip()
         if team_id:
             _require_team_access(auth_claims, team_id)
+            can_manage = True
+            try:
+                _require_team_access(auth_claims, team_id, permission="Manage agents")
+            except AccessControlError:
+                can_manage = False
             items = list_catalog_items(team_id=team_id)
             return jsonify({
-                "result": [_serialize_catalog_item(item, team_id=team_id) for item in items]
+                "result": [
+                    _serialize_catalog_item(
+                        item,
+                        team_id=team_id,
+                        include_upgrade_details=can_manage,
+                    )
+                    for item in items
+                ]
             }), 200
         _require_system_admin(auth_claims)
         return jsonify({
@@ -13222,6 +14066,495 @@ async def install_catalog_agent(auth_claims: dict[str, Any], catalog_item_id: st
         return error_response(error_txt, f"/agent-catalog/{catalog_item_id}/install")
 
 
+@bp.post("/admin/agent-catalog/<catalog_item_id>/versions")
+@authenticated
+async def publish_system_agent_catalog_version(
+    auth_claims: dict[str, Any], catalog_item_id: str
+):
+    try:
+        actor = _require_system_admin(auth_claims)
+        body = await request.get_json()
+        if not isinstance(body, dict):
+            raise AccessControlError("request must be json", status_code=400)
+        item = get_catalog_item(catalog_item_id)
+        if not item:
+            raise AccessControlError("Catalog agent not found", status_code=404)
+        if str(item.get("publisher_type") or "team") != "system":
+            raise AccessControlError(
+                "Edit the source Team Agent and publish a new version from its workspace",
+                status_code=409,
+            )
+        if str(item.get("status") or "published") == "retired":
+            raise AccessControlError("A retired Catalog agent cannot receive new versions", status_code=409)
+
+        prompt = body.get("prompt")
+        if not isinstance(prompt, dict):
+            raise AccessControlError("prompt must be an object", status_code=400)
+        config = _validate_agent_model_config(body.get("config"))
+        visibility = str(body.get("visibility") or item.get("visibility") or "all_teams").strip()
+        if visibility not in {"selected_teams", "all_teams"}:
+            raise AccessControlError(
+                "System templates must target selected teams or all teams", status_code=400
+            )
+        allowed_team_ids = _normalize_id_list(
+            body.get("allowed_team_ids"), "allowed_team_ids"
+        )
+        if visibility == "selected_teams":
+            known_team_ids = {str(value.get("_id")) for value in get_all_teams()}
+            if not allowed_team_ids or any(
+                value not in known_team_ids for value in allowed_team_ids
+            ):
+                raise AccessControlError("Select valid allowed teams", status_code=400)
+        else:
+            allowed_team_ids = []
+
+        template = {
+            "_id": str(item.get("source_agent_id") or ""),
+            "agent_name": _catalog_text(
+                body.get("agent_name"), "agent_name", 200, required=True
+            ),
+            "prompt": prompt,
+            "config": config,
+        }
+        updated, version = publish_agent(
+            agent=template,
+            publisher_team_id="",
+            created_by=str(actor.get("_id") or ""),
+            summary=_catalog_text(body.get("summary"), "summary", 500, required=True),
+            usage_instructions=_catalog_text(
+                body.get("usage_instructions"),
+                "usage_instructions",
+                4000,
+                required=True,
+            ),
+            tags=_catalog_tags(body.get("tags")),
+            category=_catalog_text(
+                body.get("category") or "General",
+                "category",
+                80,
+                required=True,
+            ),
+            visibility=visibility,
+            allowed_team_ids=allowed_team_ids,
+            publisher_type="system",
+        )
+        insert_catalog_audit_event(
+            "system_template_version_published",
+            actor_id=str(actor.get("_id") or ""),
+            catalog_item_id=catalog_item_id,
+            version=version,
+        )
+        return jsonify({
+            "result": _serialize_catalog_item(updated, include_governance=True),
+            "version": version,
+        }), 201
+    except Exception as error_txt:
+        return error_response(
+            error_txt, "/admin/agent-catalog/<catalog_item_id>/versions"
+        )
+
+
+def _catalog_upgrade_context(
+    auth_claims: dict[str, Any], catalog_item_id: str, team_id: str, *, require_visible: bool = True
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    actor, team = _require_team_access(
+        auth_claims, team_id, permission="Manage agents"
+    )
+    item = get_catalog_item(catalog_item_id)
+    if not item or (require_visible and not is_visible_to_team(item, team_id)):
+        raise AccessControlError("Catalog agent is not available to this team", status_code=404)
+    installation = get_active_installation(catalog_item_id, team_id)
+    if not installation:
+        raise AccessControlError("Catalog agent is not installed for this team", status_code=404)
+    agent_id = str(installation.get("installed_agent_id") or "")
+    if agent_id not in {str(value) for value in team.get("agent_id") or []}:
+        raise AccessControlError("Installed Agent no longer belongs to this team", status_code=409)
+    active_agent = get_agent_by_id(agent_id)
+    if not is_active_agent(active_agent):
+        raise AccessControlError("Installed Agent is not active", status_code=409)
+    return actor, team, installation, active_agent
+
+
+@bp.get("/agent-catalog/<catalog_item_id>/upgrade-plan")
+@authenticated
+async def preview_catalog_upgrade(auth_claims: dict[str, Any], catalog_item_id: str):
+    try:
+        team_id = _catalog_text(request.args.get("team_id"), "team_id", 128, required=True)
+        _actor, _team, installation, active_agent = _catalog_upgrade_context(
+            auth_claims, catalog_item_id, team_id
+        )
+        item = get_catalog_item(catalog_item_id) or {}
+        source_version = int(installation.get("version") or 0)
+        target_version = int(item.get("latest_version") or 0)
+        if target_version <= source_version:
+            raise AccessControlError("This Agent is already on the latest Catalog version", status_code=409)
+        base = get_catalog_version(catalog_item_id, source_version)
+        target = get_catalog_version(catalog_item_id, target_version)
+        if not base or not target:
+            raise AccessControlError("Catalog version history is incomplete", status_code=409)
+        rows = catalog_upgrade_diff(
+            base_snapshot=base.get("snapshot") or {},
+            current_agent=active_agent,
+            target_snapshot=target.get("snapshot") or {},
+        )
+        return jsonify({
+            "source_version": source_version,
+            "target_version": target_version,
+            "change_count": len(rows),
+            "conflict_count": sum(row.get("status") == "conflict" for row in rows),
+            "diff": rows,
+            "requirements": target.get("requirements") or {},
+        }), 200
+    except Exception as error_txt:
+        return error_response(error_txt, "/agent-catalog/<catalog_item_id>/upgrade-plan")
+
+
+@bp.post("/agent-catalog/<catalog_item_id>/upgrades")
+@authenticated
+async def prepare_catalog_upgrade(auth_claims: dict[str, Any], catalog_item_id: str):
+    revision_id = ""
+    team_id = ""
+    try:
+        body = await request.get_json()
+        if not isinstance(body, dict):
+            raise AccessControlError("request must be json", status_code=400)
+        team_id = _catalog_text(body.get("team_id"), "team_id", 128, required=True)
+        conflict_resolution = str(body.get("conflict_resolution") or "").strip()
+        if conflict_resolution not in {"preserve_team", "use_catalog"}:
+            raise AccessControlError(
+                "Choose preserve_team or use_catalog for conflicting changes",
+                status_code=400,
+            )
+        actor, team, installation, active_agent = _catalog_upgrade_context(
+            auth_claims, catalog_item_id, team_id
+        )
+        if get_open_upgrade_request(catalog_item_id, team_id):
+            raise AccessControlError("This Team already has an upgrade awaiting approval", status_code=409)
+        item = get_catalog_item(catalog_item_id) or {}
+        source_version = int(installation.get("version") or 0)
+        target_version = int(body.get("target_version") or item.get("latest_version") or 0)
+        if target_version != int(item.get("latest_version") or 0) or target_version <= source_version:
+            raise AccessControlError("Select the latest available Catalog version", status_code=409)
+        base = get_catalog_version(catalog_item_id, source_version)
+        target = get_catalog_version(catalog_item_id, target_version)
+        if not base or not target:
+            raise AccessControlError("Catalog version history is incomplete", status_code=409)
+        rows = catalog_upgrade_diff(
+            base_snapshot=base.get("snapshot") or {},
+            current_agent=active_agent,
+            target_snapshot=target.get("snapshot") or {},
+        )
+        merged = merge_catalog_upgrade(
+            base_snapshot=base.get("snapshot") or {},
+            current_agent=active_agent,
+            target_snapshot=target.get("snapshot") or {},
+            conflict_resolution=conflict_resolution,
+        )
+        config = _validate_agent_model_config(merged.get("config") or {})
+        _validate_agent_mcp_connections(
+            config, team_id, existing_config=active_agent.get("config") or {}
+        )
+        expires_at = datetime.now(timezone.utc) + timedelta(
+            hours=_agent_draft_retention_hours()
+        )
+        revision, created = create_or_resume_agent_revision(
+            active_agent,
+            created_by=str(actor.get("_id") or ""),
+            expires_at=expires_at,
+        )
+        if not created:
+            raise AccessControlError(
+                "Discard or publish the existing private revision before preparing a Catalog upgrade",
+                status_code=409,
+            )
+        revision_id = str(revision.get("_id") or "")
+        update_agent(
+            revision_id,
+            _catalog_text(merged.get("agent_name"), "agent_name", 200, required=True),
+            copy.deepcopy(merged.get("prompt") or {}),
+            config,
+            draft_expires_at=expires_at,
+        )
+        rollback_snapshot = snapshot_agent_release(active_agent)
+        prepared_revision = get_agent_by_id(revision_id) or revision
+        upgrade = create_upgrade_request(
+            catalog_item_id=catalog_item_id,
+            team_id=team_id,
+            installed_agent_id=str(active_agent.get("_id") or ""),
+            source_version=source_version,
+            target_version=target_version,
+            revision_id=revision_id,
+            revision_fingerprint=agent_revision_fingerprint(prepared_revision),
+            conflict_resolution=conflict_resolution,
+            diff=rows,
+            rollback_snapshot=rollback_snapshot,
+            created_by=str(actor.get("_id") or ""),
+        )
+        get_database().agents.update_one(
+            {"_id": revision_id},
+            {"$set": {
+                "catalog_upgrade_request_id": str(upgrade.get("_id") or ""),
+                "catalog_item_id": catalog_item_id,
+                "catalog_target_version": target_version,
+            }},
+        )
+        team_agent_ids = [str(value) for value in team.get("agent_id") or []]
+        if revision_id not in team_agent_ids:
+            update_team(team_id=team_id, agent_id=[*team_agent_ids, revision_id])
+        insert_catalog_audit_event(
+            "upgrade_prepared",
+            actor_id=str(actor.get("_id") or ""),
+            catalog_item_id=catalog_item_id,
+            team_id=team_id,
+            version=target_version,
+        )
+        return jsonify({"result": public_upgrade_request(upgrade)}), 201
+    except ValueError as error_txt:
+        if revision_id:
+            delete_agent_cascade(revision_id, reason="catalog_upgrade_prepare_failed")
+        return error_response(
+            AccessControlError(str(error_txt), status_code=409),
+            "/agent-catalog/<catalog_item_id>/upgrades",
+        )
+    except Exception as error_txt:
+        if revision_id:
+            delete_agent_cascade(revision_id, reason="catalog_upgrade_prepare_failed")
+        return error_response(error_txt, "/agent-catalog/<catalog_item_id>/upgrades")
+
+
+@bp.post("/agent-catalog/<catalog_item_id>/upgrades/<request_id>/approve")
+@authenticated
+async def approve_catalog_upgrade(
+    auth_claims: dict[str, Any], catalog_item_id: str, request_id: str
+):
+    installation_moved = False
+    try:
+        body = await request.get_json()
+        if not isinstance(body, dict):
+            raise AccessControlError("request must be json", status_code=400)
+        team_id = _catalog_text(body.get("team_id"), "team_id", 128, required=True)
+        actor, team, installation, active_agent = _catalog_upgrade_context(
+            auth_claims, catalog_item_id, team_id
+        )
+        upgrade = get_upgrade_request(request_id)
+        if not upgrade or str(upgrade.get("catalog_item_id") or "") != catalog_item_id or str(upgrade.get("team_id") or "") != team_id:
+            raise AccessControlError("Catalog upgrade request not found", status_code=404)
+        if str(upgrade.get("status") or "") != "pending_approval":
+            raise AccessControlError("Catalog upgrade is not awaiting approval", status_code=409)
+        same_actor = str(upgrade.get("created_by") or "") == str(actor.get("_id") or "")
+        if same_actor and actor.get("is_sys_admin") is not True:
+            raise AccessControlError(
+                "A different Agent manager must approve this upgrade",
+                status_code=403,
+            )
+        approval_mode = "system_admin_override" if same_actor else "separate_reviewer"
+        target_version = int(upgrade.get("target_version") or 0)
+        if str(body.get("confirmation") or "") != f"APPROVE UPGRADE v{target_version}":
+            raise AccessControlError("Type the displayed approval confirmation", status_code=400)
+        reason = _catalog_text(body.get("reason"), "reason", 500, required=True)
+        revision_id = str(upgrade.get("revision_id") or "")
+        revision = get_agent_by_id(revision_id)
+        if not revision or str(revision.get("catalog_upgrade_request_id") or "") != request_id:
+            raise AccessControlError("Catalog upgrade revision is unavailable", status_code=409)
+        if agent_revision_fingerprint(revision) != str(upgrade.get("revision_fingerprint") or ""):
+            raise AccessControlError(
+                "The upgrade revision changed after review preparation. Reject it and prepare a new upgrade plan.",
+                status_code=409,
+            )
+        if is_expired_agent_draft(revision):
+            raise AccessControlError("Catalog upgrade revision has expired", status_code=410)
+        _validate_agent_model_config(revision.get("config"))
+        _validate_agent_mcp_connections(
+            revision.get("config") or {}, team_id,
+            existing_config=active_agent.get("config") or {},
+        )
+        installation_moved = transition_installation(
+            catalog_item_id=catalog_item_id, team_id=team_id,
+            expected_version=int(upgrade.get("source_version") or 0),
+            version=target_version, agent_id=str(active_agent.get("_id") or ""),
+        )
+        if not installation_moved:
+            raise AccessControlError("Catalog installation changed; prepare the upgrade again", status_code=409)
+        try:
+            published = publish_agent_revision(revision, active_agent)
+        except Exception:
+            transition_installation(
+                catalog_item_id=catalog_item_id, team_id=team_id,
+                expected_version=target_version,
+                version=int(upgrade.get("source_version") or 0),
+                agent_id=str(active_agent.get("_id") or ""),
+            )
+            installation_moved = False
+            raise
+        update_team(
+            team_id=team_id,
+            agent_id=[value for value in (team.get("agent_id") or []) if str(value) != revision_id],
+        )
+        now = datetime.now(timezone.utc)
+        update_upgrade_request(request_id, {
+            "status": "applied",
+            "approved_by": str(actor.get("_id") or ""),
+            "approval_reason": reason,
+            "approval_mode": approval_mode,
+            "approved_at": now,
+            "applied_at": now,
+        })
+        insert_catalog_audit_event(
+            "upgrade_approved_applied",
+            actor_id=str(actor.get("_id") or ""),
+            catalog_item_id=catalog_item_id,
+            team_id=team_id,
+            version=target_version,
+        )
+        return jsonify({"result": "applied", "agent": published}), 200
+    except ValueError as error_txt:
+        return error_response(
+            AccessControlError(str(error_txt), status_code=409),
+            "/agent-catalog/<catalog_item_id>/upgrades/<request_id>/approve",
+        )
+    except Exception as error_txt:
+        return error_response(
+            error_txt,
+            "/agent-catalog/<catalog_item_id>/upgrades/<request_id>/approve",
+        )
+
+
+@bp.post("/agent-catalog/<catalog_item_id>/upgrades/<request_id>/reject")
+@authenticated
+async def reject_catalog_upgrade(
+    auth_claims: dict[str, Any], catalog_item_id: str, request_id: str
+):
+    try:
+        body = await request.get_json()
+        team_id = _catalog_text((body or {}).get("team_id"), "team_id", 128, required=True)
+        actor, team = _require_team_access(auth_claims, team_id, permission="Manage agents")
+        upgrade = get_upgrade_request(request_id)
+        if not upgrade or str(upgrade.get("catalog_item_id") or "") != catalog_item_id or str(upgrade.get("team_id") or "") != team_id:
+            raise AccessControlError("Catalog upgrade request not found", status_code=404)
+        if str(upgrade.get("status") or "") != "pending_approval":
+            raise AccessControlError("Catalog upgrade is not awaiting approval", status_code=409)
+        if str((body or {}).get("confirmation") or "") != "REJECT UPGRADE":
+            raise AccessControlError("Type REJECT UPGRADE to continue", status_code=400)
+        reason = _catalog_text((body or {}).get("reason"), "reason", 500, required=True)
+        revision_id = str(upgrade.get("revision_id") or "")
+        if revision_id:
+            delete_agent_cascade(
+                revision_id, reason="catalog_upgrade_rejected",
+                actor_id=str(actor.get("_id") or ""),
+            )
+            update_team(
+                team_id=team_id,
+                agent_id=[value for value in (team.get("agent_id") or []) if str(value) != revision_id],
+            )
+        update_upgrade_request(request_id, {
+            "status": "rejected", "rejected_by": str(actor.get("_id") or ""),
+            "rejection_reason": reason, "rejected_at": datetime.now(timezone.utc),
+        })
+        insert_catalog_audit_event(
+            "upgrade_rejected", actor_id=str(actor.get("_id") or ""),
+            catalog_item_id=catalog_item_id, team_id=team_id,
+            version=int(upgrade.get("target_version") or 0),
+        )
+        return jsonify({"result": "rejected"}), 200
+    except Exception as error_txt:
+        return error_response(
+            error_txt,
+            "/agent-catalog/<catalog_item_id>/upgrades/<request_id>/reject",
+        )
+
+
+@bp.post("/agent-catalog/<catalog_item_id>/upgrades/<request_id>/rollback")
+@authenticated
+async def rollback_catalog_upgrade(
+    auth_claims: dict[str, Any], catalog_item_id: str, request_id: str
+):
+    revision_id = ""
+    try:
+        body = await request.get_json()
+        team_id = _catalog_text((body or {}).get("team_id"), "team_id", 128, required=True)
+        actor, team, installation, active_agent = _catalog_upgrade_context(
+            auth_claims, catalog_item_id, team_id, require_visible=False
+        )
+        upgrade = get_upgrade_request(request_id)
+        if not upgrade or str(upgrade.get("catalog_item_id") or "") != catalog_item_id or str(upgrade.get("team_id") or "") != team_id:
+            raise AccessControlError("Applied Catalog upgrade not found", status_code=404)
+        if str(upgrade.get("status") or "") != "applied":
+            raise AccessControlError("Only the latest applied upgrade can be rolled back", status_code=409)
+        source_version = int(upgrade.get("source_version") or 0)
+        target_version = int(upgrade.get("target_version") or 0)
+        if int(installation.get("version") or 0) != target_version:
+            raise AccessControlError("Installed version changed after this upgrade", status_code=409)
+        expected = f"ROLLBACK v{target_version} TO v{source_version}"
+        if str((body or {}).get("confirmation") or "") != expected:
+            raise AccessControlError("Type the displayed rollback confirmation", status_code=400)
+        reason = _catalog_text((body or {}).get("reason"), "reason", 500, required=True)
+        rollback_snapshot = upgrade.get("rollback_snapshot") or {}
+        archived_agent = rollback_snapshot.get("agent") or {}
+        expires_at = datetime.now(timezone.utc) + timedelta(hours=_agent_draft_retention_hours())
+        revision, created = create_or_resume_agent_revision(
+            active_agent, created_by=str(actor.get("_id") or ""), expires_at=expires_at
+        )
+        if not created:
+            raise AccessControlError(
+                "Discard or publish the existing private revision before rollback",
+                status_code=409,
+            )
+        revision_id = str(revision.get("_id") or "")
+        config = _validate_agent_model_config(copy.deepcopy(archived_agent.get("config") or {}))
+        _validate_agent_mcp_connections(
+            config, team_id, existing_config=active_agent.get("config") or {}
+        )
+        update_agent(
+            revision_id,
+            _catalog_text(archived_agent.get("agent_name"), "agent_name", 200, required=True),
+            copy.deepcopy(archived_agent.get("prompt") or {}),
+            config,
+            draft_expires_at=expires_at,
+        )
+        replace_revision_bindings(
+            revision_id, rollback_snapshot.get("bindings") or {}
+        )
+        if not transition_installation(
+            catalog_item_id=catalog_item_id, team_id=team_id,
+            expected_version=target_version,
+            version=source_version, agent_id=str(active_agent.get("_id") or ""),
+        ):
+            raise AccessControlError("Catalog installation changed; rollback was cancelled", status_code=409)
+        try:
+            published = publish_agent_revision(get_agent_by_id(revision_id) or revision, active_agent)
+        except Exception:
+            transition_installation(
+                catalog_item_id=catalog_item_id, team_id=team_id,
+                expected_version=source_version,
+                version=target_version, agent_id=str(active_agent.get("_id") or ""),
+            )
+            raise
+        now = datetime.now(timezone.utc)
+        update_upgrade_request(request_id, {
+            "status": "rolled_back", "rolled_back_by": str(actor.get("_id") or ""),
+            "rollback_reason": reason, "rolled_back_at": now,
+        })
+        insert_catalog_audit_event(
+            "upgrade_rolled_back", actor_id=str(actor.get("_id") or ""),
+            catalog_item_id=catalog_item_id, team_id=team_id, version=source_version,
+        )
+        return jsonify({"result": "rolled_back", "agent": published}), 200
+    except ValueError as error_txt:
+        if revision_id and get_agent_by_id(revision_id):
+            delete_agent_cascade(revision_id, reason="catalog_rollback_failed")
+        return error_response(
+            AccessControlError(str(error_txt), status_code=409),
+            "/agent-catalog/<catalog_item_id>/upgrades/<request_id>/rollback",
+        )
+    except Exception as error_txt:
+        if revision_id and get_agent_by_id(revision_id):
+            delete_agent_cascade(revision_id, reason="catalog_rollback_failed")
+        return error_response(
+            error_txt,
+            "/agent-catalog/<catalog_item_id>/upgrades/<request_id>/rollback",
+        )
+
+
 @bp.patch("/agent-catalog/<catalog_item_id>")
 @authenticated
 async def edit_agent_catalog_item(auth_claims: dict[str, Any], catalog_item_id: str):
@@ -13236,6 +14569,12 @@ async def edit_agent_catalog_item(auth_claims: dict[str, Any], catalog_item_id: 
         if not actor or actor.get("active", True) is not True:
             raise AccessControlError("The signed-in application user is unavailable")
         is_system_admin = actor.get("is_sys_admin") is True
+        current_status = str(item.get("status") or "published")
+        if current_status == "retired":
+            raise AccessControlError(
+                "A retired Catalog agent is read-only and can only be archived",
+                status_code=409,
+            )
         if not is_system_admin:
             publisher_team_id = str(item.get("publisher_team_id") or "")
             _require_team_access(auth_claims, publisher_team_id, permission="Manage agents")
@@ -13253,7 +14592,10 @@ async def edit_agent_catalog_item(auth_claims: dict[str, Any], catalog_item_id: 
             changes["category"] = _catalog_text(body.get("category"), "category", 80, required=True)
         if "status" in body:
             status = str(body.get("status") or "").strip()
-            if status not in {"published", "unpublished"}:
+            allowed_statuses = {"published", "unpublished"}
+            if is_system_admin:
+                allowed_statuses.add("retired")
+            if status not in allowed_statuses:
                 raise AccessControlError("Unsupported catalog status", status_code=400)
             changes["status"] = status
         if is_system_admin and "visibility" in body:
@@ -13287,6 +14629,57 @@ async def edit_agent_catalog_item(auth_claims: dict[str, Any], catalog_item_id: 
         return jsonify({"result": _serialize_catalog_item(updated, include_governance=is_system_admin)}), 200
     except Exception as error_txt:
         return error_response(error_txt, f"/agent-catalog/{catalog_item_id}")
+
+
+@bp.delete("/admin/agent-catalog/<catalog_item_id>")
+@authenticated
+async def archive_agent_catalog_item(
+    auth_claims: dict[str, Any], catalog_item_id: str
+):
+    try:
+        actor = _require_system_admin(auth_claims)
+        body = await request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            raise AccessControlError("request must be json", status_code=400)
+        item = get_catalog_item(catalog_item_id)
+        if not item:
+            raise AccessControlError("Catalog agent not found", status_code=404)
+        if str(item.get("status") or "published") not in {"unpublished", "retired"}:
+            raise AccessControlError(
+                "Unpublish or retire the Catalog agent before archiving it",
+                status_code=409,
+            )
+        installations = active_installation_count(catalog_item_id)
+        if installations:
+            raise AccessControlError(
+                f"Catalog agent has {installations} active Team installation(s); retire it instead",
+                status_code=409,
+            )
+        if pending_upgrade_count(catalog_item_id):
+            raise AccessControlError(
+                "Reject pending Catalog upgrades before archiving this agent",
+                status_code=409,
+            )
+        expected = f"ARCHIVE {str(item.get('name') or '').strip()}"
+        if str(body.get("confirmation") or "") != expected:
+            raise AccessControlError("Type the displayed archive confirmation", status_code=400)
+        reason = _catalog_text(body.get("reason"), "reason", 500, required=True)
+        if not archive_catalog_item(
+            catalog_item_id,
+            actor_id=str(actor.get("_id") or ""),
+            reason=reason,
+        ):
+            raise AccessControlError("Catalog agent could not be archived", status_code=409)
+        insert_catalog_audit_event(
+            "catalog_archived",
+            actor_id=str(actor.get("_id") or ""),
+            catalog_item_id=catalog_item_id,
+            team_id=str(item.get("publisher_team_id") or ""),
+            version=int(item.get("latest_version") or 1),
+        )
+        return jsonify({"result": "archived"}), 200
+    except Exception as error_txt:
+        return error_response(error_txt, "/admin/agent-catalog/<catalog_item_id>")
 
 
 @bp.get("/teams/<team_id>/metadata-profiles")
@@ -14447,17 +15840,36 @@ async def setup_clients():
     EXTERNAL_API_ENPOINT = os.getenv("EXTERNAL_API_ENPOINT")
     SKIP_STARTUP_BOOTSTRAP = os.getenv("SKIP_STARTUP_BOOTSTRAP", "").lower() == "true"
     if not SKIP_STARTUP_BOOTSTRAP:
+        migrate_agent_mode_contract()
         ensure_usage_quota_indexes()
         ensure_usage_pricing_indexes()
+        ensure_usage_event_indexes()
         ensure_license_indexes()
+        ensure_named_seat_indexes()
+        try:
+            startup_license = get_license_status(_license_verification_keys())
+            if startup_license.get("source") == "license" and startup_license.get("status") in {"active", "grace"}:
+                reconcile_active_users(
+                    _commercial_named_user_capacity(startup_license),
+                    actor_id="system:startup-migration",
+                )
+        except (LicenseVerificationError, NamedSeatError, ValueError):
+            current_app.logger.error(
+                "Named User seat reconciliation requires administrator attention",
+                exc_info=True,
+            )
         ensure_agent_catalog_indexes()
         ensure_agent_indexes()
         ensure_agent_invocation_key_indexes()
         ensure_agent_invocation_job_indexes()
+        ensure_evidence_matrix_job_indexes()
         ensure_knowledge_metadata_profile_indexes()
         ensure_user_mail_account_indexes()
         ensure_audio_profile_indexes()
         ensure_audio_usage_indexes()
+        ensure_audio_attachment_indexes()
+        ensure_usage_automation_indexes()
+        ensure_usage_chargeback_indexes()
 
     # Use the current user identity for keyless authentication to Azure services.
     # This assumes you use 'azd auth login' locally, and managed identity when deployed on Azure.
@@ -14983,6 +16395,21 @@ async def setup_clients():
         return
 
     try:
+        usage_automation_interval = float(
+            os.getenv("USAGE_AUTOMATION_INTERVAL_SECONDS", "60")
+        )
+    except ValueError as error:
+        raise ValueError("USAGE_AUTOMATION_INTERVAL_SECONDS must be numeric") from error
+    if not math.isfinite(usage_automation_interval) or usage_automation_interval < 30:
+        raise ValueError("USAGE_AUTOMATION_INTERVAL_SECONDS must be at least 30")
+    usage_automation_task = asyncio.create_task(
+        _run_usage_automation_worker(usage_automation_interval)
+    )
+    BACKGROUND_TASKS.add(usage_automation_task)
+    usage_automation_task.add_done_callback(BACKGROUND_TASKS.discard)
+    current_app.config["USAGE_AUTOMATION_TASK"] = usage_automation_task
+
+    try:
         agent_invocation_recovery_interval = float(
             os.getenv("AGENT_INVOCATION_JOB_RECOVERY_INTERVAL_SECONDS", "15")
         )
@@ -15005,6 +16432,13 @@ async def setup_clients():
     current_app.config["agent_invocation_job_recovery_task"] = (
         agent_invocation_recovery_task
     )
+
+    evidence_matrix_recovery_task = asyncio.create_task(
+        _recover_evidence_matrix_jobs(agent_invocation_recovery_interval)
+    )
+    BACKGROUND_TASKS.add(evidence_matrix_recovery_task)
+    evidence_matrix_recovery_task.add_done_callback(BACKGROUND_TASKS.discard)
+    current_app.config["evidence_matrix_job_recovery_task"] = evidence_matrix_recovery_task
 
     _web_source_scan_retention_hours()
     try:

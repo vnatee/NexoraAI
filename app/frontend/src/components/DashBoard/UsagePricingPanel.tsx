@@ -9,7 +9,7 @@ import { useMsal } from "@azure/msal-react";
 import {
     createUsagePriceProfileApi, listUsagePriceProfilesApi, retireUsagePriceProfileApi
 } from "../../api/api";
-import { UsagePriceProfile, UsagePriceProfilePayload } from "../../api/models";
+import { MissingPriceMapping, UsagePriceProfile, UsagePriceProfilePayload } from "../../api/models";
 import { getToken } from "../../authConfig";
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -33,7 +33,9 @@ type Suggestion = { value: string; label: string };
 export const UsagePricingPanel: React.FC<{
     visible: boolean;
     suggestions?: Record<string, Suggestion[]>;
-}> = ({ visible, suggestions = {} }) => {
+    prefill?: MissingPriceMapping | null;
+    onPrefillConsumed?: () => void;
+}> = ({ visible, suggestions = {}, prefill, onPrefillConsumed }) => {
     const client = useMsal().instance;
     const [profiles, setProfiles] = useState<UsagePriceProfile[]>([]);
     const [loading, setLoading] = useState(false);
@@ -54,6 +56,22 @@ export const UsagePricingPanel: React.FC<{
     };
 
     useEffect(() => { if (visible) void load(); }, [visible]);
+
+    useEffect(() => {
+        if (!visible || !prefill) return;
+        setForm({
+            ...initialForm,
+            name: `${prefill.model || prefill.provider} token rates`,
+            provider: prefill.provider,
+            provider_id: prefill.provider_id,
+            model: prefill.model,
+            profile_id: prefill.profile_id,
+            route_type: prefill.route_type,
+            effective_from: prefill.first_seen?.slice(0, 10) || today()
+        });
+        setOpen(true);
+        onPrefillConsumed?.();
+    }, [visible, prefill]);
 
     const calculated = useMemo(() => {
         if (form.pricing_type !== "local_tco") return null;

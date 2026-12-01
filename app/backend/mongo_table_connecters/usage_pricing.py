@@ -141,8 +141,8 @@ def retire_price_profile(profile_id: str, *, actor_id: str) -> bool:
     current = collection.find_one({"_id": profile_id, "enabled": True}, {"effective_to": 1})
     if not current:
         return False
-    existing_end = current.get("effective_to")
-    effective_to = existing_end if isinstance(existing_end, datetime) and existing_end < now else now
+    existing_end = _date(current.get("effective_to"), "effective_to")
+    effective_to = existing_end if existing_end and existing_end < now else now
     result = collection.update_one(
         {"_id": profile_id, "enabled": True},
         {"$set": {
@@ -174,9 +174,11 @@ def estimate_call_cost(
     *,
     profiles: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    when = occurred_at if isinstance(occurred_at, datetime) else datetime.now(timezone.utc)
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
+    when = _date(
+        occurred_at if isinstance(occurred_at, datetime) else datetime.now(timezone.utc),
+        "occurred_at",
+        required=True,
+    )
     values = {
         "provider": call.get("provider") or metadata.get("provider"),
         "provider_id": call.get("provider_id") or metadata.get("provider_id"),
@@ -187,14 +189,16 @@ def estimate_call_cost(
     candidates = []
     source_profiles = profiles if profiles is not None else list(collection.find({"effective_from": {"$lte": when}}))
     for profile in source_profiles:
-        if not profile.get("effective_from") or profile["effective_from"] > when:
+        effective_from = _date(profile.get("effective_from"), "effective_from")
+        effective_to = _date(profile.get("effective_to"), "effective_to")
+        if not effective_from or effective_from > when:
             continue
-        if profile.get("effective_to") and profile["effective_to"] <= when:
+        if effective_to and effective_to <= when:
             continue
         if any(profile.get(key) and _normalized(profile[key]) != _normalized(values[key]) for key in MATCH_FIELDS):
             continue
         specificity = sum(bool(profile.get(key)) for key in MATCH_FIELDS)
-        candidates.append((specificity, profile.get("effective_from"), profile))
+        candidates.append((specificity, effective_from, profile))
     if not candidates:
         return {"status": "unpriced", "estimated_cost_usd": None, "price_profile_id": None}
     profile = max(candidates, key=lambda item: (item[0], item[1]))[2]
@@ -221,4 +225,23 @@ def estimate_call_cost(
         "price_profile_id": str(profile.get("_id") or ""),
         "price_profile_name": str(profile.get("name") or ""),
         "pricing_basis": basis,
+        "currency": str(profile.get("currency") or "USD"),
+        "pricing_type": str(profile.get("pricing_type") or "token"),
+        "effective_from": profile.get("effective_from"),
+        "effective_to": profile.get("effective_to"),
+        "unit_rates": (
+            {
+                "blended_usd_per_million_tokens": float(
+                    (profile.get("local_tco") or {}).get("blended_usd_per_million_tokens") or 0
+                )
+            }
+            if profile.get("pricing_type") == "local_tco"
+            else {
+                "input_usd_per_million": float(profile.get("input_usd_per_million") or 0),
+                "cached_input_usd_per_million": float(
+                    profile.get("cached_input_usd_per_million") or 0
+                ),
+                "output_usd_per_million": float(profile.get("output_usd_per_million") or 0),
+            }
+        ),
     }

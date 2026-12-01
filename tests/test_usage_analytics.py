@@ -1,10 +1,15 @@
 from datetime import datetime, timezone
+from io import BytesIO
+
+from openpyxl import load_workbook
 
 import mongo_table_connecters.usage_analytics as usage_module
 from mongo_table_connecters.usage_analytics import (
     aggregate_usage,
     audio_usage_csv,
     usage_cost_csv,
+    usage_cost_xlsx,
+    usage_report_pdf,
 )
 
 
@@ -19,6 +24,7 @@ def _llm_record(model="gpt-4.1-mini", provider="openai"):
             "provider": provider,
             "model": model,
             "route_type": "external_gateway",
+            "agent_mode": "agentic",
         },
         "model_calls": [{
             "model": model,
@@ -59,23 +65,36 @@ def test_aggregate_usage_builds_safe_overview_timeline_and_breakdowns():
         "processed_pages": 7,
         "processing_duration_ms": 1200,
         "audio_requests": 0,
+        "audio_successful_requests": 0,
+        "audio_failed_requests": 0,
+        "audio_failure_rate_percent": 0,
+        "transcription_requests": 0,
+        "duration_known_transcriptions": 0,
+        "duration_coverage_percent": 0,
         "transcription_seconds": 0.0,
+        "billed_transcription_seconds": 0.0,
         "speech_characters": 0,
         "audio_input_bytes": 0,
         "audio_output_bytes": 0,
         "audio_latency_ms": 0,
         "audio_estimated_cost_usd": 0.0,
         "unpriced_audio_requests": 0,
+        "repriced_model_calls": 0,
         "estimated_cost_usd": 0.0,
         "priced_tokens": 0,
         "unpriced_tokens": 130,
         "priced_model_calls": 0,
         "unpriced_model_calls": 1,
+        "model_calls": 1,
+        "reported_model_calls": 1,
+        "unavailable_model_calls": 0,
+        "usage_coverage_percent": 100.0,
         "pricing_coverage_percent": 0.0,
     }
     assert result["timeline"][0]["period"] == "2026-09-01"
     assert result["breakdowns"]["models"][0]["label"] == "gpt-4.1-mini"
     assert result["breakdowns"]["routes"][0]["label"] == "External AI Gateway"
+    assert result["breakdowns"]["modes"][0]["label"] == "Agentic"
     assert result["filter_options"]["routes"] == [{
         "value": "external_gateway",
         "label": "External AI Gateway",
@@ -88,6 +107,19 @@ def test_aggregate_usage_builds_safe_overview_timeline_and_breakdowns():
     assert result["document_breakdowns"]["file_types"][0]["label"] == "PDF"
     assert result["document_breakdowns"]["scopes"][0]["label"] == "Team"
     assert result["document_filter_options"]["users"] == [{"value": "user-1", "label": "Natee"}]
+
+
+def test_usage_report_pdf_generates_management_report_without_content():
+    analytics = aggregate_usage([_llm_record()], [])
+
+    content = usage_report_pdf(
+        analytics,
+        title="Weekly usage <report>",
+        period_label="2026-11-23 to 2026-11-29",
+    )
+
+    assert content.startswith(b"%PDF")
+    assert len(content) > 1_000
 
 
 def test_aggregate_usage_filters_model_and_provider_without_mixing_calls():
@@ -117,6 +149,36 @@ def test_aggregate_usage_filters_llm_route_type():
     assert result["breakdowns"]["routes"][0]["label"] == "Built-in Providers"
 
 
+def test_agent_breakdown_merges_historical_revision_ids_by_team_and_name():
+    active = _llm_record()
+    active["metadata"]["agent_id"] = "active-agent"
+    revision = _llm_record()
+    revision["metadata"]["agent_id"] = "revision-agent"
+
+    result = aggregate_usage([active, revision], [])
+
+    assert len(result["breakdowns"]["agents"]) == 1
+    assert result["breakdowns"]["agents"][0]["label"] == "Analyst"
+    assert result["breakdowns"]["agents"][0]["requests"] == 2
+    assert result["breakdowns"]["agents"][0]["total_tokens"] == 260
+
+
+def test_agent_breakdown_keeps_same_name_in_different_teams_separate():
+    first = _llm_record()
+    first["metadata"]["agent_id"] = "first-agent"
+    second = _llm_record()
+    second["metadata"]["agent_id"] = "second-agent"
+    second["group"] = {"_id": "team-2", "name": "Finance"}
+
+    result = aggregate_usage([first, second], [])
+
+    assert len(result["breakdowns"]["agents"]) == 2
+    assert {row["label"] for row in result["breakdowns"]["agents"]} == {
+        "Analyst · DIG",
+        "Analyst · Finance",
+    }
+
+
 def test_aggregate_usage_calculates_cost_and_coverage_from_effective_price():
     result = aggregate_usage(
         [_llm_record()],
@@ -140,6 +202,91 @@ def test_aggregate_usage_calculates_cost_and_coverage_from_effective_price():
     assert result["overview"]["priced_model_calls"] == 1
     assert result["overview"]["unpriced_model_calls"] == 0
     assert result["breakdowns"]["providers"][0]["estimated_cost_usd"] == 0.0004
+
+
+def test_aggregate_usage_accepts_mongodb_naive_effective_price_dates():
+    result = aggregate_usage(
+        [_llm_record()],
+        [],
+        price_profiles=[{
+            "_id": "price-naive",
+            "name": "MongoDB decoded date",
+            "enabled": True,
+            "pricing_type": "token",
+            "provider": "openai",
+            "model": "gpt-4.1-mini",
+            "effective_from": datetime(2026, 1, 1),
+            "effective_to": datetime(2027, 1, 1),
+            "input_usd_per_million": 2,
+            "cached_input_usd_per_million": 0.5,
+            "output_usd_per_million": 8,
+        }],
+    )
+
+    assert result["overview"]["estimated_cost_usd"] == 0.0004
+    assert result["overview"]["pricing_coverage_percent"] == 100
+
+
+def test_aggregate_usage_keeps_persisted_cost_snapshot_when_catalog_changes():
+    record = _llm_record()
+    record["model_calls"][0]["cost_snapshot"] = {
+        "status": "estimated",
+        "estimated_cost_usd": 0.123,
+        "price_profile_id": "historical-price",
+    }
+
+    result = aggregate_usage(
+        [record],
+        [],
+        price_profiles=[{
+            "_id": "new-price",
+            "name": "New rate",
+            "enabled": True,
+            "pricing_type": "token",
+            "provider": "openai",
+            "model": "gpt-4.1-mini",
+            "effective_from": datetime(2026, 1, 1, tzinfo=timezone.utc),
+            "input_usd_per_million": 999,
+            "output_usd_per_million": 999,
+        }],
+    )
+
+    assert result["overview"]["estimated_cost_usd"] == 0.123
+
+
+def test_chargeback_can_reprice_unpriced_snapshot_without_mutating_raw_usage():
+    record = _llm_record()
+    raw_snapshot = {
+        "status": "unpriced",
+        "estimated_cost_usd": None,
+        "reason": "no_matching_price",
+    }
+    record["model_calls"][0]["cost_snapshot"] = raw_snapshot.copy()
+    price_profiles = [{
+        "_id": "price-1",
+        "name": "Effective rate",
+        "enabled": True,
+        "pricing_type": "token",
+        "provider": "openai",
+        "model": "gpt-4.1-mini",
+        "effective_from": datetime(2026, 1, 1, tzinfo=timezone.utc),
+        "input_usd_per_million": 2,
+        "cached_input_usd_per_million": 0.5,
+        "output_usd_per_million": 8,
+    }]
+
+    unchanged = aggregate_usage([record], [], price_profiles=price_profiles)
+    repriced = aggregate_usage(
+        [record], [], price_profiles=price_profiles, reprice_unpriced=True
+    )
+
+    assert unchanged["overview"]["estimated_cost_usd"] == 0
+    assert unchanged["overview"]["unpriced_model_calls"] == 1
+    assert unchanged["overview"]["repriced_model_calls"] == 0
+    assert repriced["overview"]["estimated_cost_usd"] == 0.0004
+    assert repriced["overview"]["unpriced_model_calls"] == 0
+    assert repriced["overview"]["repriced_model_calls"] == 1
+    assert record["model_calls"][0]["cost_snapshot"] == raw_snapshot
 
 
 def test_aggregate_usage_filters_document_dimensions_and_keeps_legacy_owner_unknown():
@@ -199,6 +346,7 @@ def test_raw_cost_csv_excludes_content_and_escapes_spreadsheet_formulas(monkeypa
             return Cursor([record])
 
     monkeypatch.setattr(usage_module, "llm_collection", Collection())
+    monkeypatch.setattr(usage_module, "audio_collection", Collection())
     monkeypatch.setattr(usage_module, "list_price_profiles", lambda: [])
 
     exported = usage_cost_csv({"delete_at": None})
@@ -207,6 +355,42 @@ def test_raw_cost_csv_excludes_content_and_escapes_spreadsheet_formulas(monkeypa
     assert "private response" not in exported
     assert "'=IMPORTXML(secret)" in exported
     assert "pricing_status" in exported
+    assert "model_call_id" in exported
+    assert "agent_mode" in exported
+
+
+def test_excel_report_separates_summary_dimensions_and_raw_ledger(monkeypatch):
+    record = _llm_record()
+    record["_id"] = "event-1"
+
+    class Cursor(list):
+        def sort(self, *_args, **_kwargs):
+            return self
+
+    class Collection:
+        def find(self, _query):
+            return Cursor([record])
+
+    class EmptyCollection:
+        def find(self, _query):
+            return Cursor([])
+
+    monkeypatch.setattr(usage_module, "llm_collection", Collection())
+    monkeypatch.setattr(usage_module, "audio_collection", EmptyCollection())
+    monkeypatch.setattr(usage_module, "_document_records_for_query", lambda _query: [])
+    monkeypatch.setattr(usage_module, "list_price_profiles", lambda: [])
+
+    workbook = load_workbook(BytesIO(usage_cost_xlsx({"delete_at": None})))
+
+    assert workbook.sheetnames == [
+        "Summary", "Teams", "Users", "Agent Modes", "LLM Routes", "Providers",
+        "Models", "LLM Profiles", "Agents", "Document Breakdown", "Audio Breakdown",
+        "Model Call Ledger", "Audio Usage", "Document Processing",
+    ]
+    assert workbook["Teams"]["A2"].value == "DIG"
+    assert workbook["Agent Modes"]["A2"].value == "Agentic"
+    assert workbook["LLM Routes"]["A2"].value == "External AI Gateway"
+    assert workbook["Model Call Ledger"]["A2"].value
 
 
 def test_aggregate_usage_includes_audio_cost_and_safe_breakdowns():
@@ -219,6 +403,9 @@ def test_aggregate_usage_includes_audio_cost_and_safe_breakdowns():
         "user": {"_id": "user-1", "name": "Natee"},
         "team": {"_id": "team-1", "name": "DIG"},
         "audio_seconds": 90,
+        "measured_seconds": 90,
+        "billed_seconds": 90,
+        "status": "success",
         "characters": 0,
         "input_bytes": 1234,
         "latency_ms": 500,
@@ -228,6 +415,8 @@ def test_aggregate_usage_includes_audio_cost_and_safe_breakdowns():
     assert result["overview"]["audio_requests"] == 1
     assert result["overview"]["transcription_seconds"] == 90
     assert result["overview"]["audio_estimated_cost_usd"] == 0.009
+    assert result["overview"]["duration_coverage_percent"] == 100
+    assert result["overview"]["audio_failure_rate_percent"] == 0
     assert result["audio_breakdowns"]["profiles"][0]["label"] == "Local speech"
     assert result["timeline"][0]["audio_requests"] == 1
 

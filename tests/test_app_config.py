@@ -24,6 +24,7 @@ def minimal_env(monkeypatch):
         monkeypatch.setenv("AZURE_OPENAI_EMB_DIMENSIONS", "3072")
         monkeypatch.setenv("SKIP_STARTUP_BOOTSTRAP", "true")
         monkeypatch.setenv("SKIP_MANAGED_LLM_PROVIDER_LOAD", "true")
+        monkeypatch.setenv("SKIP_MANAGED_EMBEDDING_PROFILE_LOAD", "true")
         monkeypatch.setenv("DISABLE_USAGE_PERSISTENCE", "true")
         monkeypatch.setenv("DISABLE_INGESTION_JOB_RECOVERY", "true")
         yield
@@ -203,7 +204,7 @@ async def test_app_config_default(monkeypatch, minimal_env):
         result = await response.get_json()
         assert result["knowledgeStorageProvider"] == "azure"
         assert result["knowledgeSearchProvider"] == "azure"
-        assert result["agentRuntimeMode"] == "per_agent"
+        assert result["agentModePolicy"] == "per_agent"
         assert result["showGPT4VOptions"] is False
         assert result["showSemanticRankerOption"] is True
         assert result["showVectorOption"] is True
@@ -315,14 +316,14 @@ async def test_app_config_exposes_private_chat_document_availability(client):
 
 
 @pytest.mark.asyncio
-async def test_app_config_exposes_global_agent_runtime(monkeypatch, minimal_env):
-    monkeypatch.setenv("AGENT_RUNTIME_MODE", "langgraph")
+async def test_app_config_exposes_global_agent_mode_policy(monkeypatch, minimal_env):
+    monkeypatch.setenv("AGENT_MODE_POLICY", "agentic")
     quart_app = app.create_app()
     async with quart_app.test_app() as test_app:
         response = await test_app.test_client().get("/config")
 
         assert response.status_code == 200
-        assert (await response.get_json())["agentRuntimeMode"] == "langgraph"
+        assert (await response.get_json())["agentModePolicy"] == "agentic"
 
 
 @pytest.mark.asyncio

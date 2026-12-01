@@ -116,8 +116,10 @@ InsightSphere does not act as an IdP and does not bypass that decision.
    as a secret and do not store it in this repository or operational tickets.
 3. Confirm the worker is Ready and review GPU type, total/free VRAM, RAM and
    disk capacity before model deployment.
-4. Deploy the approved model using the vLLM backend. Start with one replica and
-   explicit GPU placement. Enable GPUStack's inference health check.
+4. Deploy the approved model using the vLLM backend. A development environment
+   may start with one replica. Production with two or more workers should start
+   with at least two replicas and `spread` placement so loss of one worker does
+   not remove every serving instance. Enable GPUStack's inference health check.
 5. Wait for the model route and every required replica to report Running.
 6. Create a dedicated GPUStack API key for InsightSphere. Use one key per
    environment and rotate it through the Gateway administration workflow. If
@@ -129,6 +131,13 @@ InsightSphere does not act as an IdP and does not bypass that decision.
 8. Run `./nexora up`, open **System Administration > LLM Providers > Private
    AI Infrastructure**, save the management connection, and verify worker,
    GPU, model, and model-instance inventory.
+
+Run every worker container with an explicit restart policy such as
+`unless-stopped`, persistent model-cache storage, and host boot enablement.
+Worker HTTP readiness alone is insufficient: the worker heartbeat must remain
+fresh in GPUStack and a model instance must progress from Scheduled to Running.
+Restrict the worker port to the GPUStack Server and approved administration
+network; do not expose it publicly.
 
 Sizing must be based on the selected model, precision/quantization, context
 window, concurrency target, KV-cache requirement and measured tokens/second.
@@ -158,6 +167,16 @@ accepted only for loopback, private IPs, or internal service names such as
 `http://gpustack:80`. The inventory paginates the supported GPUStack v2.3.1
 management API and reports workers, GPU/VRAM capacity, model readiness and
 running instances without copying GPUStack's sensitive source fields.
+
+**Check readiness** sends a fixed, non-sensitive one-token Chat probe or a
+fixed Embedding probe to every serving model. It returns only status, latency,
+and a bounded error category. It never returns or audits model output. This
+detects a stale model-instance cache and broken inference route that ordinary
+worker/model status can miss. Inventory separately marks stale worker
+heartbeats, instances that remain in a converging state for two minutes, the
+number of distinct workers serving each model, and replica distribution.
+Models intentionally stopped with zero replicas are shown as Skipped and do
+not degrade serving readiness.
 
 ## Native InsightSphere model lifecycle
 
@@ -231,6 +250,20 @@ environment variables, runtime commands, image names, backend arguments, and
 credentials are not accepted through InsightSphere. Use **Advanced console**
 for those GPUStack-owned capabilities. Manual scale/stop is rejected while a
 GPUStack scaling schedule is enabled so the two control loops cannot conflict.
+Replica changes preserve the existing cluster, backend, categories,
+`enable_model_route`, and `spread` placement settings rather than recreating a
+model with incomplete defaults.
+
+For routine InsightSphere updates use `./nexora deploy app`. This command must
+not stop, rebuild, or recreate GPUStack. It verifies that the GPUStack container
+identity, start time, and restart count did not change during the App deploy.
+It checks free swap, stops the old App and Line Bridge before building their
+shared image, and gives the GPUStack container a lower OOM-kill score. A host
+that cannot retain enough free RAM and swap still fails preflight; OOM priority
+is defense in depth rather than a capacity workaround.
+Use `./nexora infra up` only for initial installation or an intentional
+infrastructure reconciliation, then run **Check readiness** before reopening
+Agent traffic.
 
 ## Controlled rollout and rollback
 
@@ -279,8 +312,13 @@ threshold, or an Agent acceptance test regresses.
 
 - GPUStack UI is private and administrator-authenticated.
 - At least one GPU worker and the approved vLLM route are healthy.
-- Capacity and failure testing cover expected concurrency and one worker/model
-  restart.
+- Production models have replicas on at least two distinct Ready workers when
+  two or more workers are available.
+- Capacity and failure testing cover expected concurrency, one worker loss,
+  worker return, model restart, and confirmation that traffic continues through
+  the surviving replica.
+- Every serving Chat and Embedding model passes **Check readiness**; no instance
+  remains Scheduled/Starting for more than two minutes.
 - Required Gateway Conformance checks pass.
 - Alias rollback is demonstrated without editing Agent definitions.
 - Backups and restore are demonstrated in an isolated environment.

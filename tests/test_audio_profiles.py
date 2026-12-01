@@ -26,6 +26,8 @@ def test_audio_profile_normalizes_openai_compatible_routes():
     assert profile["speech_path"] == "/audio/speech"
     assert profile["route_type"] == "direct"
     assert profile["gateway_adapter"] == "generic_openai"
+    assert profile["max_transcription_seconds"] == 600
+    assert profile["transcription_timeout_seconds"] == 120
 
 
 def test_audio_profile_accepts_mulesoft_and_litellm_gateway_adapters():
@@ -103,6 +105,8 @@ def test_audio_profile_normalizes_mulesoft_client_headers(monkeypatch):
         ({"auth_type": "client_credentials_headers"}, "Client ID"),
         ({"auth_type": "api_key_header", "api_key_header": "bad header"}, "header names"),
         ({"api_style": "azure_deployment", "azure_api_version": "latest"}, "Azure API version"),
+        ({"max_transcription_seconds": 9}, "Maximum transcription duration"),
+        ({"transcription_timeout_seconds": 901}, "Transcription timeout"),
     ],
 )
 def test_audio_profile_rejects_unsafe_or_incomplete_configuration(changes, message):

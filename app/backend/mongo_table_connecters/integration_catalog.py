@@ -121,6 +121,8 @@ def list_integration_connections(team_id: str) -> list[dict[str, Any]]:
             {"team_id": _team_query(team_id), "delete_at": None}
         )
         for document in documents:
+            if kind == "mail" and str(document.get("owner_scope") or "") == "system":
+                continue
             connection_id = str(document.get("_id") or "")
             provider = str(
                 document.get(metadata["provider_field"])
@@ -228,6 +230,8 @@ def assign_unassigned_integration(kind: str, integration_id: str, team_id: str) 
         raise IntegrationAssignmentError("Integration not found")
     if str(document.get("team_id") or ""):
         raise IntegrationAssignmentError("Integration is already assigned to a team")
+    if kind == "mail" and str(document.get("owner_scope") or "") == "system":
+        raise IntegrationAssignmentError("System Mail Profiles cannot be assigned to a Team")
 
     binding_collection, integration_field = _BINDINGS[kind]
     if database[binding_collection].count_documents(
@@ -238,7 +242,11 @@ def assign_unassigned_integration(kind: str, integration_id: str, team_id: str) 
     timestamp_field = "update_at" if kind == "mcp" else "updated_at"
     result = collection.update_one(
         {"_id": integration_id, "delete_at": None, "team_id": {"$in": [None, ""]}},
-        {"$set": {"team_id": team_id, timestamp_field: datetime.now(timezone.utc)}},
+        {"$set": {
+            "team_id": team_id,
+            **({"owner_scope": "team"} if kind == "mail" else {}),
+            timestamp_field: datetime.now(timezone.utc),
+        }},
     )
     if result.modified_count != 1:
         raise IntegrationAssignmentError("Integration assignment changed; refresh and try again")

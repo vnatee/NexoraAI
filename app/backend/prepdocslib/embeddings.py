@@ -9,16 +9,35 @@ import tiktoken
 from azure.core.credentials import AzureKeyCredential
 from azure.core.credentials_async import AsyncTokenCredential
 from azure.identity.aio import get_bearer_token_provider
-from openai import AsyncAzureOpenAI, AsyncOpenAI, RateLimitError
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncAzureOpenAI,
+    AsyncOpenAI,
+    RateLimitError,
+)
 from tenacity import (
     AsyncRetrying,
+    retry_if_exception,
     retry_if_exception_type,
     stop_after_attempt,
+    wait_exponential,
     wait_random_exponential,
 )
 from typing_extensions import TypedDict
 
 logger = logging.getLogger("scripts")
+
+
+class EmbeddingServiceUnavailableError(RuntimeError):
+    """Safe, provider-neutral error for a temporarily unavailable embedding route."""
+
+
+def _is_transient_embedding_error(error: BaseException) -> bool:
+    if isinstance(error, (APIConnectionError, APITimeoutError)):
+        return True
+    return isinstance(error, APIStatusError) and error.status_code in {500, 502, 503, 504}
 
 
 class EmbeddingBatch:
@@ -62,6 +81,26 @@ class OpenAIEmbeddings(ABC):
 
     def before_retry_sleep(self, retry_state):
         logger.info("Rate limited on the OpenAI embeddings API, sleeping before retrying...")
+
+    async def _request_embedding(self, client: AsyncOpenAI, **kwargs):
+        try:
+            async for attempt in AsyncRetrying(
+                retry=retry_if_exception(_is_transient_embedding_error),
+                wait=wait_exponential(multiplier=0.5, min=0.5, max=2),
+                stop=stop_after_attempt(3),
+                reraise=True,
+            ):
+                with attempt:
+                    return await client.embeddings.create(**kwargs)
+        except Exception as error:
+            if _is_transient_embedding_error(error):
+                raise EmbeddingServiceUnavailableError(
+                    "The embedding model is temporarily unavailable. Please retry shortly."
+                ) from error
+            raise
+        raise EmbeddingServiceUnavailableError(
+            "The embedding model is temporarily unavailable. Please retry shortly."
+        )
 
     def calculate_token_length(self, text: str):
         encoding = tiktoken.encoding_for_model(self.open_ai_model_name)
@@ -110,7 +149,8 @@ class OpenAIEmbeddings(ABC):
                 before_sleep=self.before_retry_sleep,
             ):
                 with attempt:
-                    emb_response = await client.embeddings.create(
+                    emb_response = await self._request_embedding(
+                        client,
                         model=self.open_ai_model_name, input=batch.texts, **dimensions_args
                     )
                     embeddings.extend([data.embedding for data in emb_response.data])
@@ -131,7 +171,8 @@ class OpenAIEmbeddings(ABC):
             before_sleep=self.before_retry_sleep,
         ):
             with attempt:
-                emb_response = await client.embeddings.create(
+                emb_response = await self._request_embedding(
+                    client,
                     model=self.open_ai_model_name, input=text, **dimensions_args
                 )
                 logger.info("Computed embedding for text section. Character count: %d", len(text))

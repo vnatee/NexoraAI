@@ -412,18 +412,18 @@ async def test_invocation_route_requires_bearer_key(client):
     assert response.status_code == 401
 
 
-def test_key_scope_rejects_legacy_agents(monkeypatch):
+def test_key_scope_rejects_knowledge_agents(monkeypatch):
     monkeypatch.setattr(
         backend_app,
         "get_agent_by_id",
         lambda _agent_id: {
             "_id": "agent-1",
             "lifecycle_status": "active",
-            "config": {"runtime": "legacy"},
+            "config": {"agent_mode": "knowledge"},
         },
     )
 
-    with pytest.raises(agent_invocation_keys.AgentInvocationKeyError, match="LangGraph"):
+    with pytest.raises(agent_invocation_keys.AgentInvocationKeyError, match="Agentic"):
         backend_app._validate_agent_invocation_scope(
             {"agent_id": ["agent-1"], "data_group_id": []},
             agent_ids=["agent-1"],
@@ -437,7 +437,7 @@ def test_key_scope_rejects_cross_team_agent_and_private_data_group(monkeypatch):
         lambda _agent_id: {
             "_id": "agent-1",
             "lifecycle_status": "active",
-            "config": {"runtime": "langgraph"},
+            "config": {"agent_mode": "agentic"},
         },
     )
     with pytest.raises(agent_invocation_keys.AgentInvocationKeyError) as cross_team:
@@ -487,7 +487,7 @@ def test_external_key_scope_accepts_only_published_external_groups(monkeypatch):
         lambda _agent_id: {
             "_id": "agent-1",
             "lifecycle_status": "active",
-            "config": {"runtime": "langgraph"},
+            "config": {"agent_mode": "agentic"},
         },
     )
     group = {
@@ -538,7 +538,7 @@ def test_external_key_target_fails_closed_after_knowledge_is_retired(monkeypatch
         "get_agent_by_id",
         lambda _agent_id: {"_id": "agent-1", "lifecycle_status": "active"},
     )
-    monkeypatch.setattr(backend_app, "_use_langgraph_runtime", lambda _agent_id: True)
+    monkeypatch.setattr(backend_app, "_use_agentic_mode", lambda _agent_id: True)
 
     with pytest.raises(agent_invocation_keys.AgentInvocationKeyError) as retired:
         backend_app._validate_agent_invocation_target(
@@ -583,7 +583,7 @@ def test_external_key_rejects_agent_with_knowledge_search_disabled(monkeypatch):
             "_id": "agent-1",
             "lifecycle_status": "active",
             "config": {
-                "runtime": "langgraph",
+                "agent_mode": "agentic",
                 "tool_settings": {"knowledge_search": "disabled"},
             },
         },

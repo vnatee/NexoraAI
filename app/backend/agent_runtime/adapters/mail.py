@@ -53,10 +53,10 @@ def _validate_recipients(binding: dict[str, Any], recipients: list[str]) -> None
             raise ValueError(f"Recipient domain is not allowed: {', '.join(invalid)}")
 
 
-def _playground_mail_mode(context: Any) -> str | None:
+def _playground_execution_mode(context: Any) -> str | None:
     if str(context.metadata.get("execution_context") or "") != "playground":
         return None
-    mode = str(context.metadata.get("playground_mail_mode") or "test").lower()
+    mode = str(context.metadata.get("playground_execution_mode") or "test").lower()
     return mode if mode in {"test", "live"} else "test"
 
 
@@ -155,7 +155,7 @@ def register_mail_tools(registry: ToolRegistry, agent_id: str) -> None:
                 )
                 if not subject or not body:
                     raise ValueError("Subject and body are required when no configured template is available")
-                if _playground_mail_mode(context) == "test":
+                if _playground_execution_mode(context) == "test":
                     return {
                         "sent": False,
                         "simulated": True,

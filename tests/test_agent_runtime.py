@@ -255,6 +255,39 @@ async def test_playground_live_mail_allows_multiple_mail_calls_only():
 
 
 @pytest.mark.asyncio
+async def test_playground_full_access_allows_governed_cross_integration_writes():
+    registry = ToolRegistry(
+        ToolRuntimeContext(agent_id="draft-1", auth_claims={"oid": "admin-1"}),
+        allowed_risk_levels=frozenset({"read", "render", "write"}),
+        allowed_write_source_prefixes=frozenset(
+            {"mail", "external_api", "messaging", "documents", "mcp"}
+        ),
+        max_approved_write_calls=None,
+    )
+    handlers = {}
+    for source in ("external_api", "messaging", "documents", "mcp"):
+        handler = AsyncMock(return_value={"completed": True})
+        handlers[source] = handler
+        registry.register(
+            ToolSpec(
+                name=f"write_{source}",
+                description=f"Write through {source}",
+                input_schema={"type": "object", "properties": {}},
+                handler=handler,
+                source=f"{source}:connection-1",
+                risk_level="write",
+            )
+        )
+
+    for source in handlers:
+        assert json.loads(await registry.execute(f"write_{source}", {})) == {
+            "completed": True
+        }
+
+    assert all(handler.await_count == 1 for handler in handlers.values())
+
+
+@pytest.mark.asyncio
 async def test_explicit_mcp_request_requires_mcp_tool_on_first_iteration():
     registry = ToolRegistry(
         ToolRuntimeContext(agent_id="agent-1", auth_claims={"oid": "user-1"})

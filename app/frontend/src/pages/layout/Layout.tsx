@@ -4,8 +4,7 @@ import { useTranslation } from "react-i18next";
 import styles from "./Layout.module.css";
 
 import { useLogin } from "../../authConfig";
-// import appLogo from "../../../public/logo_2.svg";
-import appLogo from "../../../public/insight_sphere_new.png";
+import { SystemLogo } from "../../components/SystemLogo/SystemLogo";
 
 import { LoginButton } from "../../components/LoginButton";
 import { IconButton } from "@fluentui/react";
@@ -57,7 +56,7 @@ const Layout = () => {
                 <div className={styles.headerContainer} ref={menuRef}>
                     <Link to="/" className={styles.headerTitleContainer}>
                         {/* <img src={appLogo2} alt="App logo" width="120" height="80" /> */}
-                        <img src={appLogo} alt="App logo" className={styles.appLogo} />
+                        <SystemLogo alt="InsightSphere logo" className={styles.appLogo} />
                     </Link>
                     <nav>
                         <ul className={`${styles.headerNavList} ${menuOpen ? styles.show : ""}`}>

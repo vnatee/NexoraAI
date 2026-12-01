@@ -132,12 +132,17 @@ def _gib(value: int) -> float:
     return value / (1024**3)
 
 
-def _memory_capacity() -> tuple[int, int, int]:
+def _memory_capacity() -> tuple[int, int, int, int]:
     values: dict[str, int] = {}
     for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
         key, raw = line.split(":", 1)
         values[key] = int(raw.strip().split()[0]) * 1024
-    return values.get("MemTotal", 0), values.get("MemAvailable", 0), values.get("SwapTotal", 0)
+    return (
+        values.get("MemTotal", 0),
+        values.get("MemAvailable", 0),
+        values.get("SwapTotal", 0),
+        values.get("SwapFree", 0),
+    )
 
 
 def _kernel_version(release: str) -> tuple[int, int]:
@@ -155,6 +160,7 @@ def assess_host_capacity(
     total_memory: int,
     available_memory: int,
     swap_total: int,
+    swap_free: int,
     disk_available: int,
 ) -> tuple[list[str], list[str]]:
     errors: list[str] = []
@@ -168,20 +174,27 @@ def assess_host_capacity(
         errors.append(f"Docker storage has only {_gib(disk_available):.1f} GiB free; at least 4 GiB is required")
     if total_memory + swap_total < 6 * 1024**3:
         errors.append("App deployment requires at least 6 GiB of RAM plus swap")
-    if available_memory + swap_total < 2500 * 1024**2:
+    required_build_headroom = (4 * 1024**3) if mode == "private-enterprise" else (2500 * 1024**2)
+    if available_memory + swap_free < required_build_headroom:
         errors.append(
-            f"Only {_gib(available_memory):.1f} GiB RAM and {_gib(swap_total):.1f} GiB swap are available; "
+            f"Only {_gib(available_memory):.1f} GiB RAM and {_gib(swap_free):.1f} GiB free swap are available; "
+            f"at least {_gib(required_build_headroom):.1f} GiB combined build headroom is required; "
             "stop memory-heavy runtimes or add swap before building"
         )
     if swap_total == 0:
-        warnings.append("No swap is configured; an 8 GiB all-in-one VM has little protection from build spikes")
+        if mode == "private-enterprise":
+            errors.append(
+                "Private Enterprise App deployment requires swap so GPUStack can remain online during the image build"
+            )
+        else:
+            warnings.append("No swap is configured; an 8 GiB all-in-one VM has little protection from build spikes")
     if mode == "private-enterprise":
-        warnings.append("Private Enterprise deploy stops bundled Ollama and updates App without rebuilding GPUStack")
+        warnings.append("Private Enterprise deploy keeps GPUStack online and updates App without rebuilding it")
     return errors, warnings
 
 
 def check_host_capacity(mode: str, *, enforce: bool) -> None:
-    total, available, swap_total = _memory_capacity()
+    total, available, swap_total, swap_free = _memory_capacity()
     docker_path = Path("/var/lib/docker")
     disk = shutil.disk_usage(docker_path if docker_path.exists() else ROOT)
     errors, warnings = assess_host_capacity(
@@ -190,6 +203,7 @@ def check_host_capacity(mode: str, *, enforce: bool) -> None:
         total_memory=total,
         available_memory=available,
         swap_total=swap_total,
+        swap_free=swap_free,
         disk_available=disk.free,
     )
     for warning in warnings:
@@ -281,6 +295,36 @@ def _current_app_image(settings: dict[str, str], prefix: Sequence[str]) -> str:
     ).stdout.strip()
 
 
+def _service_runtime_state(
+    settings: dict[str, str], prefix: Sequence[str], service: str
+) -> tuple[str, str, str] | None:
+    container = subprocess.run(
+        [*prefix, "ps", "-q", service],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if not container:
+        return None
+    docker_command = shlex.split(settings.get("DOCKER_COMMAND", "docker"))
+    result = subprocess.run(
+        [
+            *docker_command,
+            "inspect",
+            "--format",
+            "{{.Id}}|{{.State.StartedAt}}|{{.RestartCount}}",
+            container,
+        ],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    parts = result.stdout.strip().split("|", 2)
+    return tuple(parts) if result.returncode == 0 and len(parts) == 3 else None
+
+
 def deploy_app(
     settings: dict[str, str],
     mode: str,
@@ -291,18 +335,18 @@ def deploy_app(
     prefix = compose_prefix(settings, mode, features)
     targets = ["app", "line-bridge"]
     heavy_services = ["docling"]
-    if mode == "private-enterprise":
-        heavy_services.insert(0, "gpustack")
-    elif mode == "local-simple":
+    if mode == "local-simple":
         heavy_services.insert(0, "ollama")
 
     legacy_stop = [*base_compose_prefix(settings), "stop", "ollama", "ollama-models"]
     stop_heavy = [*prefix, "stop", *heavy_services]
+    stop_app = [*prefix, "stop", *targets]
+    build_app = [*prefix, "build", "app"]
     update_app = [
         *prefix,
         "up",
         "-d",
-        "--build",
+        "--no-build",
         "--no-deps",
         "--force-recreate",
         "--wait",
@@ -323,13 +367,18 @@ def deploy_app(
     if dry_run:
         if mode != "local-simple":
             print_command(legacy_stop)
-        for command in (stop_heavy, update_app, start_heavy):
+        for command in (stop_heavy, stop_app, build_app, update_app, start_heavy):
             print_command(command)
         if "tls" in features:
             print_command(refresh_tls)
         return
 
     previous_image = _current_app_image(settings, prefix)
+    gpustack_before = (
+        _service_runtime_state(settings, prefix, "gpustack")
+        if mode == "private-enterprise"
+        else None
+    )
     app_update_started = False
     if mode != "local-simple":
         _run_best_effort(legacy_stop)
@@ -337,6 +386,8 @@ def deploy_app(
     try:
         check_host_capacity(mode, enforce=True)
         app_update_started = True
+        run(stop_app, dry_run=False)
+        run(build_app, dry_run=False)
         run(update_app, dry_run=False)
         run(start_heavy, dry_run=False)
         if "tls" in features:
@@ -362,6 +413,12 @@ def deploy_app(
         if "tls" in features:
             _run_best_effort(refresh_tls)
         raise
+    if gpustack_before is not None:
+        gpustack_after = _service_runtime_state(settings, prefix, "gpustack")
+        if gpustack_after != gpustack_before:
+            raise ValueError(
+                "GPUStack restarted during an App-only deployment; verify workers and run inference readiness before continuing"
+            )
     print("App deployment passed health checks. Heavy runtimes were restored without rebuilding them.")
 
 
@@ -403,7 +460,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         command = build_command(action, settings, mode, features, services)
         run(command, dry_run=args.dry_run)
         if args.command == "preflight" and not args.dry_run:
-            check_host_capacity(mode, enforce=False)
+            check_host_capacity(mode, enforce=True)
             print(f"Preflight passed for mode={mode}; Compose configuration is valid.")
             if mode == "private-enterprise":
                 print(

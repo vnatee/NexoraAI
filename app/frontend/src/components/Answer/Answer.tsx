@@ -38,6 +38,7 @@ import ThumbUpAltIcon from "@mui/icons-material/ThumbUpAlt";
 import ThumbDownOffAltIcon from "@mui/icons-material/ThumbDownOffAlt";
 import ThumbDownAltIcon from "@mui/icons-material/ThumbDownAlt";
 import DownloadIcon from "@mui/icons-material/Download";
+import { EvidenceMatrixExport } from "./EvidenceMatrixExport";
 
 interface Props {
     answer: ChatAppResponse;
@@ -350,6 +351,13 @@ export const Answer = ({
                         }}
                     />
                 </div>
+                {answer.context?.evidence_matrix?.enabled && (
+                    <EvidenceMatrixExport
+                        markdown={answer.message.content}
+                        structuredRows={answer.context.evidence_matrix.rows}
+                        isStreaming={isStreaming}
+                    />
+                )}
             </Stack.Item>
 
             {/* ✅ ADD: Action Buttons */}

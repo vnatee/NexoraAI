@@ -12,14 +12,14 @@ def _tokens():
     }
 
 
-def test_agent_api_usage_summary_accepts_langgraph_dictionary_context():
+def test_agent_api_usage_summary_accepts_agentic_dictionary_context():
     result = save_tokens_usage.summarize_turn_for_ask(
         {
             "message": {"role": "assistant", "content": "Safe answer"},
             "context": {
                 "thoughts": [
                     {
-                        "title": "LangGraph agent runtime",
+                        "title": "Agentic execution",
                         "description": {"iterations": 2, "tools": []},
                     }
                 ]
@@ -37,13 +37,13 @@ def test_agent_api_usage_summary_accepts_langgraph_dictionary_context():
     }
 
 
-def test_agent_api_usage_summary_reads_langgraph_model_usage():
+def test_agent_api_usage_summary_reads_agentic_model_usage():
     result = save_tokens_usage.summarize_turn_for_ask(
         {
             "message": {"role": "assistant", "content": "Safe answer"},
             "context": {
                 "thoughts": [{
-                    "title": "LangGraph agent runtime",
+                    "title": "Agentic execution",
                     "description": {"iterations": 2},
                     "props": {
                         "model": "private/model",
@@ -141,19 +141,36 @@ def test_insert_user_usage_persists_safe_analytics_dimensions(monkeypatch):
             "agent_name": "Analyst",
             "provider": "openai",
             "model": "gpt-4.1-mini",
-            "runtime": "langgraph",
+            "agent_mode": "agentic",
             "route_type": "external_gateway",
         },
     )
 
     stored = collection.update_one.call_args.args[1]["$setOnInsert"]
-    assert stored["schema_version"] == 3
+    assert stored["schema_version"] == 4
     assert stored["metadata"]["agent_id"] == "agent-1"
     assert stored["metadata"]["provider"] == "openai"
+    assert stored["metadata"]["agent_mode"] == "agentic"
     assert stored["metadata"]["route_type"] == "external_gateway"
     assert stored["model_calls"][0]["route_type"] == "external_gateway"
     assert stored["model_calls"][0]["total_tokens"] == 17
+    assert stored["model_calls"][0]["call_id"]
+    assert stored["model_calls"][0]["cost_snapshot"]["status"] == "unpriced"
+    assert stored["metering"]["model_call_count"] == 1
     assert "raw response" not in str(stored)
+
+
+def test_missing_provider_total_does_not_add_reasoning_twice():
+    calls, totals = save_tokens_usage.extract_token_usage({
+        "context": {"thoughts": [{"title": "Answer", "props": {"token_usage": {
+            "prompt_tokens": 100,
+            "completion_tokens": 30,
+            "reasoning_tokens": 10,
+        }}}]},
+    })
+
+    assert calls[0]["total_tokens"] == 130
+    assert totals["total_tokens_sum"] == 130
 
 
 def test_insert_user_usage_is_idempotent_by_usage_event_id(monkeypatch):

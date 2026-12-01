@@ -13,7 +13,7 @@ def test_datadog_operations_template_is_portable_read_only_and_evidence_led():
     prompt = agent["prompt"]
 
     assert agent["_id"] == DATADOG_OPERATIONS_SOURCE_ID
-    assert agent["config"]["runtime"] == "langgraph"
+    assert agent["config"]["agent_mode"] == "agentic"
     assert agent["config"]["llm_profile_id"] == "system"
     assert tools["knowledge_search"] == "always"
     assert tools["chart"] is True

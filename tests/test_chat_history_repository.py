@@ -4,9 +4,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from mongo_table_connecters import chat_history
+from mongo_table_connecters import chat_audio_attachments, chat_history
 
 SESSION_ID = "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.fixture(autouse=True)
+def stub_audio_retention_updates(monkeypatch):
+    monkeypatch.setattr(chat_audio_attachments, "update_conversation_audio_expiry", lambda **_kwargs: 0)
+    monkeypatch.setattr(chat_audio_attachments, "update_audio_retention_policy", lambda *_args, **_kwargs: 0)
 
 
 def test_upsert_history_is_owner_scoped_and_sets_expiry(monkeypatch):

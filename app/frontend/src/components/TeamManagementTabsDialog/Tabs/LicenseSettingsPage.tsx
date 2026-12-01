@@ -1,11 +1,11 @@
 import ContentCopyOutlinedIcon from "@mui/icons-material/ContentCopyOutlined";
 import KeyOutlinedIcon from "@mui/icons-material/KeyOutlined";
-import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Divider, Stack, TextField, Typography } from "@mui/material";
+import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Divider, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
 import { useMsal } from "@azure/msal-react";
 
-import { getLicenseStatusApi, importLicenseApi, startLicenseTrialApi } from "../../../api";
-import { LicenseStatus, LicenseStatusResponse } from "../../../api/models";
+import { getLicenseStatusApi, getNamedUserSeatsApi, importLicenseApi, startLicenseTrialApi, updateNamedUserSeatApi } from "../../../api";
+import { LicenseStatus, LicenseStatusResponse, NamedUserSeatsResponse } from "../../../api/models";
 import { getToken } from "../../../authConfig";
 
 const statusColor = (status: LicenseStatus) => {
@@ -25,17 +25,37 @@ export function LicenseSettingsPage() {
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
     const [message, setMessage] = useState("");
+    const [seats, setSeats] = useState<NamedUserSeatsResponse | null>(null);
 
     const load = async () => {
         setError("");
         try {
             const token = await getToken(instance);
             if (!token) throw new Error("Authentication required");
-            setStatus(await getLicenseStatusApi(token));
+            const current = await getLicenseStatusApi(token);
+            setStatus(current);
+            setSeats(current.source === "license" ? await getNamedUserSeatsApi(token) : null);
         } catch (reason: any) {
             setError(reason?.message || "Unable to load license status");
         } finally {
             setLoading(false);
+        }
+    };
+
+    const updateSeat = async (userId: string, action: "assign" | "revoke" | "transfer_bootstrap_exemption") => {
+        if (action === "revoke" && !window.confirm("Revoke this Named User seat and end the user's active sessions?")) return;
+        if (action === "transfer_bootstrap_exemption" && !window.confirm("Transfer the single bootstrap administrator exemption to this user?")) return;
+        setSaving(true);
+        setError("");
+        try {
+            const token = await getToken(instance);
+            if (!token) throw new Error("Authentication required");
+            setSeats(await updateNamedUserSeatApi(userId, action, token));
+            setStatus(await getLicenseStatusApi(token));
+        } catch (reason: any) {
+            setError(reason?.message || "Unable to update Named User seat");
+        } finally {
+            setSaving(false);
         }
     };
 
@@ -113,7 +133,7 @@ export function LicenseSettingsPage() {
                                 <Typography variant="body2">Expires: {formatDate(status.trial.expires_at)}</Typography>
                             </Stack>
                         )}
-                        {status.license && <LicenseDetails value={status.license} />}
+                        {status.license && <LicenseDetails value={status.license} featureAccess={status.feature_access} featureCatalog={status.feature_catalog} />}
                     </CardContent>
                 </Card>
             )}
@@ -126,6 +146,39 @@ export function LicenseSettingsPage() {
                             Trial activation is recorded once for this installation and cannot be restarted.
                         </Typography>
                         <Button variant="contained" onClick={() => void startTrial()} disabled={saving}>Start 14-day trial</Button>
+                    </CardContent>
+                </Card>
+            )}
+
+            {status?.source === "license" && seats && (
+                <Card variant="outlined">
+                    <CardContent>
+                        <Typography fontWeight={700}>Named Users</Typography>
+                        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap my={1.5}>
+                            <Chip label={`Purchased ${seats.summary.capacity ?? "Unlimited"}`} />
+                            <Chip color="primary" label={`Assigned ${seats.summary.assigned}`} />
+                            <Chip color={(seats.summary.available ?? 1) === 0 ? "warning" : "success"} label={`Available ${seats.summary.available ?? "Unlimited"}`} />
+                            <Chip variant="outlined" label="1 bootstrap Admin exemption" />
+                        </Stack>
+                        <TableContainer>
+                            <Table size="small">
+                                <TableHead><TableRow><TableCell>User</TableCell><TableCell>Identity</TableCell><TableCell>Status</TableCell><TableCell align="right">Actions</TableCell></TableRow></TableHead>
+                                <TableBody>
+                                    {seats.users.map(user => (
+                                        <TableRow key={user.user_id}>
+                                            <TableCell>{user.name || "Unnamed user"}{user.is_sys_admin ? " · System Admin" : ""}</TableCell>
+                                            <TableCell>{user.email || "—"}</TableCell>
+                                            <TableCell><Chip size="small" color={user.seat_status === "assigned" || user.seat_status === "exempt" ? "success" : user.seat_status === "pending" ? "warning" : "default"} label={user.seat_status} /></TableCell>
+                                            <TableCell align="right">
+                                                {user.seat_status !== "assigned" && user.seat_status !== "exempt" && <Button size="small" disabled={saving} onClick={() => void updateSeat(user.user_id, "assign")}>Assign</Button>}
+                                                {user.seat_status === "assigned" && <Button size="small" color="error" disabled={saving} onClick={() => void updateSeat(user.user_id, "revoke")}>Revoke</Button>}
+                                                {user.is_sys_admin && user.seat_status === "assigned" && <Button size="small" disabled={saving} onClick={() => void updateSeat(user.user_id, "transfer_bootstrap_exemption")}>Make exempt Admin</Button>}
+                                            </TableCell>
+                                        </TableRow>
+                                    ))}
+                                </TableBody>
+                            </Table>
+                        </TableContainer>
                     </CardContent>
                 </Card>
             )}
@@ -154,7 +207,15 @@ export function LicenseSettingsPage() {
     );
 }
 
-function LicenseDetails({ value }: { value: NonNullable<LicenseStatusResponse["license"]> }) {
+function LicenseDetails({
+    value,
+    featureAccess,
+    featureCatalog
+}: {
+    value: NonNullable<LicenseStatusResponse["license"]>;
+    featureAccess: Record<string, boolean>;
+    featureCatalog: LicenseStatusResponse["feature_catalog"];
+}) {
     return (
         <Stack mt={2} spacing={1.5}>
             <Typography fontWeight={700}>{value.edition} · {value.customer_id}</Typography>
@@ -164,7 +225,15 @@ function LicenseDetails({ value }: { value: NonNullable<LicenseStatusResponse["l
             <Box>
                 <Typography variant="caption" color="text.secondary">Features</Typography>
                 <Stack direction="row" gap={1} flexWrap="wrap" mt={0.5}>
-                    {Object.entries(value.features).map(([name, enabled]) => <Chip key={name} size="small" color={enabled ? "success" : "default"} label={`${name}: ${enabled ? "On" : "Off"}`} />)}
+                    {featureCatalog.map(feature => (
+                        <Chip
+                            key={feature.key}
+                            size="small"
+                            color={featureAccess[feature.key] ? "success" : "default"}
+                            label={`${feature.label}: ${featureAccess[feature.key] ? "On" : "Off"}`}
+                            title={feature.description}
+                        />
+                    ))}
                 </Stack>
             </Box>
             <Box>

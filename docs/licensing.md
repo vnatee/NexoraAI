@@ -8,8 +8,10 @@ those entitlements. License processing must never rewrite quota configuration.
 ## Implemented foundation
 
 `core/licensing.py` defines the first versioned claims model and deterministic
-state evaluator. The current implementation remains in audit mode: it does not
-block runtime features, and existing installations remain fully functional.
+state evaluator. Unlicensed and Trial installations remain non-blocking for
+development and evaluation. A verified commercial license is authoritative:
+Named User capacity and the canonical runtime feature entitlements are enforced
+by the Backend as well as reflected in the Portal.
 
 The version 1 claims are:
 
@@ -83,11 +85,9 @@ Create a claims file outside the repository:
   "expires_at": "2027-09-07T23:59:59Z",
   "grace_days": 14,
   "features": {
-    "mcp": true,
-    "ocr": true,
-    "langgraph": true,
-    "dashboards": true,
-    "api_access": false
+    "runtime.builtin": true,
+    "runtime.enterprise_gateway": false,
+    "runtime.private_ai": true
   },
   "capacities": {
     "users": 100,
@@ -114,16 +114,53 @@ Installation ID, encrypts the raw key with `APP_DATA_ENCRYPTION_KEY`, and return
 only safe claims. Import and Trial actions create 365-day metadata-only audit
 events without the raw key.
 
-## Next slices
+## Remaining slices
 
-1. Add backend feature/capacity checks in audit mode, compare them with current
-   usage, and expose safe audit metadata before enabling enforcement.
-2. Define grace/read-only behavior, renewal, re-host, clock rollback, backup,
+1. Add a directory picker/import flow for Entra and LDAP. Today a federated
+   OIDC/SAML identity becomes a visible Pending application user after its first
+   verified sign-in attempt; an administrator can then assign a seat. Existing
+   Entra-only users can be created and assigned through User Management.
+2. Apply the remaining canonical feature keys beyond the three runtime choices
+   to their Portal pages and Backend routes.
+3. Build the vendor-side License Generator from the canonical registry. It must
+   collect validity dates, Named User capacity, and enabled features, then sign
+   outside the customer deployment.
+4. Define grace/read-only behavior, renewal, re-host, clock rollback, backup,
    recovery, and optional online revocation workflows. Expiry must never delete
    customer data or disable security, backup/export, or license administration.
-3. Inventory third-party packages, images, fonts, icons, and MCP components;
+5. Inventory third-party packages, images, fonts, icons, and MCP components;
    generate an SBOM and customer-facing third-party notices before commercial
    distribution.
+
+## Approved Named User and runtime entitlement contract
+
+- The first installation/bootstrap System Administrator occupies one auditable
+  exemption slot. Every other human application user consumes one Named User
+  seat, regardless of whether that person signs in through Local, Entra, OIDC,
+  SAML, or more than one linked identity. Service API keys do not consume a
+  human seat.
+- Federated JIT discovery creates a Pending user; it must not consume a seat or
+  create an authenticated product session until an administrator assigns one.
+- The canonical runtime features are independent: `runtime.builtin`,
+  `runtime.enterprise_gateway`, and `runtime.private_ai`. GPUStack can be used
+  directly through a Built-in OpenAI-compatible provider without MuleSoft.
+- A signed license containing canonical feature keys opts into fail-closed
+  feature behavior. Older schema-v1 licenses containing only legacy short keys
+  remain non-blocking until renewal.
+- Disabled features hide their Portal controls and are rejected by Backend
+  authorization. Configuration is retained for renewal and is never deleted by
+  a license transition.
+
+The canonical registry lives in `core/license_entitlements.py`. A future
+vendor-side generator UI will read the same registry and collect validity
+dates, Named User capacity, and enabled features before signing an NX1 license.
+
+The seat store uses bounded, uniquely indexed slot documents rather than an
+in-memory counter, so concurrent App replicas cannot allocate the same seat.
+Revocation disables the user and revokes active sessions. Deleting a licensed
+user releases the seat; the exempt bootstrap Administrator must transfer the
+exemption before deletion. Startup and license import reconcile existing active
+users and reject a renewal whose capacity is lower than the required seats.
 
 Offline deployments must not make hidden activation or telemetry calls. If an
 online activation service is added, the Portal and documentation must state

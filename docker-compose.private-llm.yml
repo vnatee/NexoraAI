@@ -8,6 +8,9 @@ services:
   gpustack:
     image: ${GPUSTACK_IMAGE:-gpustack/gpustack:v2.3.1}
     restart: unless-stopped
+    # Keep the local control plane alive during short host-memory pressure.
+    # The deployment preflight and App-only build flow remain the primary guards.
+    oom_score_adj: ${GPUSTACK_OOM_SCORE_ADJ:--800}
     ports:
       - "${GPUSTACK_BIND_ADDRESS:-127.0.0.1}:${GPUSTACK_PORT:-18080}:80"
     volumes:

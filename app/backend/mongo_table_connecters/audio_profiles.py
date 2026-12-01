@@ -33,6 +33,18 @@ def _non_negative_price(value: object, label: str) -> float | None:
     return round(price, 8)
 
 
+def _bounded_integer(
+    value: object, *, default: int, minimum: int, maximum: int, label: str
+) -> int:
+    try:
+        result = int(value if value not in (None, "") else default)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{label} must be a whole number") from error
+    if result < minimum or result > maximum:
+        raise ValueError(f"{label} must be between {minimum} and {maximum}")
+    return result
+
+
 def _safe_base_url(value: object) -> str:
     base_url = str(value or "").strip().rstrip("/")
     parsed = urlparse(base_url)
@@ -151,6 +163,26 @@ def normalize_audio_profile(payload: object, existing: dict[str, Any] | None = N
             "/audio/speech",
         ),
         "transcription_model": transcription_model,
+        "max_transcription_seconds": _bounded_integer(
+            payload.get(
+                "max_transcription_seconds",
+                current.get("max_transcription_seconds"),
+            ),
+            default=600,
+            minimum=10,
+            maximum=3600,
+            label="Maximum transcription duration",
+        ),
+        "transcription_timeout_seconds": _bounded_integer(
+            payload.get(
+                "transcription_timeout_seconds",
+                current.get("transcription_timeout_seconds"),
+            ),
+            default=120,
+            minimum=10,
+            maximum=900,
+            label="Transcription timeout",
+        ),
         "speech_model": speech_model,
         "voice": str(payload.get("voice") or current.get("voice") or "alloy").strip()[:100],
         "transcription_price_per_minute_usd": _non_negative_price(
@@ -190,6 +222,8 @@ def serialize_audio_profile(profile: dict[str, Any]) -> dict[str, Any]:
     public.setdefault("gateway_adapter", "generic_openai")
     public.setdefault("api_style", "openai_v1")
     public.setdefault("auth_type", "bearer" if profile.get("api_key_ciphertext") else "none")
+    public.setdefault("max_transcription_seconds", 600)
+    public.setdefault("transcription_timeout_seconds", 120)
     return public | {"has_api_key": bool(profile.get("api_key_ciphertext"))}
 
 

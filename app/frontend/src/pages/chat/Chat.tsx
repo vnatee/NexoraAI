@@ -18,6 +18,7 @@ import {
     ChatAttachmentInput,
     ChatDocumentAttachment,
     EvidenceMatrixOptions,
+    PreparedAudioInput,
     ResponseMessage,
     VectorFields,
     GPT4VInput,
@@ -28,7 +29,8 @@ import {
     get_agent_by_team,
     list_agent_catalog,
     getFixedPromptsApi,
-    getTemporaryCitationFilePath
+    getTemporaryCitationFilePath,
+    runEvidenceMatrixJobApi
 } from "../../api";
 import { Answer, AnswerError, AnswerLoading } from "../../components/Answer";
 import { QuestionInput } from "../../components/QuestionInput";
@@ -67,7 +69,8 @@ import {
     MenuItem,
     Divider,
     ListItemIcon,
-    Tooltip
+    Tooltip,
+    Avatar
 } from "@mui/material";
 import { Add24Regular } from "@fluentui/react-icons";
 import LibraryAddCheckIcon from "@mui/icons-material/LibraryAddCheck";
@@ -139,6 +142,7 @@ const Chat = () => {
     const chatMessageStreamEnd = useRef<HTMLDivElement | null>(null);
 
     const [isLoading, setIsLoading] = useState<boolean>(false);
+    const [evidenceJobProgress, setEvidenceJobProgress] = useState<{ stage: string; percent: number }>();
     const [isStreaming, setIsStreaming] = useState<boolean>(false);
     const [error, setError] = useState<unknown>();
 
@@ -155,7 +159,7 @@ const Chat = () => {
 
     const [showGPT4VOptions, setShowGPT4VOptions] = useState<boolean>(false);
     const [chatDocumentAttachmentsEnabled, setChatDocumentAttachmentsEnabled] = useState(false);
-    const [agentRuntimeMode, setAgentRuntimeMode] = useState<"legacy" | "langgraph" | "per_agent">("per_agent");
+    const [agentModePolicy, setAgentModePolicy] = useState<"knowledge" | "agentic" | "per_agent">("per_agent");
     const [showSemanticRankerOption, setShowSemanticRankerOption] = useState<boolean>(false);
     const [showQueryRewritingOption, setShowQueryRewritingOption] = useState<boolean>(false);
     const [showReasoningEffortOption, setShowReasoningEffortOption] = useState<boolean>(false);
@@ -231,14 +235,14 @@ const Chat = () => {
     const didLoadGroupsRef = useRef(false);
     const { showNotification } = useNotification();
     const [fixedPrompts, setFixedPrompts] = useState<any>(null);
-    const usesLangGraph =
-        agentRuntimeMode === "langgraph" || (agentRuntimeMode === "per_agent" && selectedAgent?.config?.runtime === "langgraph");
+    const usesAgenticMode =
+        agentModePolicy === "agentic" || (agentModePolicy === "per_agent" && selectedAgent?.config?.agent_mode === "agentic");
     const selectedLlmProfileId = selectedAgent?.config?.llm_profile_id || "system";
     const selectedLlmProfile = llmProfiles.find(profile => profile.id === selectedLlmProfileId);
     const modelSupportsVision = selectedLlmProfile?.supportsVision ?? (selectedLlmProfileId === "system" && showGPT4VOptions);
     const imageInputEnabled = selectedAgent?.config?.image_input_enabled === true;
     const documentAttachmentsEnabled = selectedAgent?.config?.document_attachments_enabled !== false;
-    const visionAvailable = imageInputEnabled && modelSupportsVision && !usesLangGraph;
+    const visionAvailable = imageInputEnabled && modelSupportsVision && !usesAgenticMode;
     const documentsAvailable = documentAttachmentsEnabled && chatDocumentAttachmentsEnabled;
     const showAttachmentButton = imageInputEnabled || documentAttachmentsEnabled;
     const selectedLlmProfileLabel = selectedLlmProfile?.label ?? (selectedLlmProfileId === "system" ? "System default" : selectedLlmProfileId);
@@ -248,8 +252,8 @@ const Chat = () => {
         ? `Agent ${selectedAgent?.agent_name ?? "selected"} references unavailable LLM profile ${selectedLlmProfileId}. Re-select its model in Agent Management.`
         : !modelSupportsVision
         ? `${selectedAgent?.agent_name ?? "The selected agent"} uses ${selectedLlmProfileLabel}, which is not marked as vision-capable. Select the tested Vision model in Agent Management.`
-        : usesLangGraph
-          ? "Vision attachments are not supported by the LangGraph runtime yet."
+        : usesAgenticMode
+          ? "Vision attachments are not supported by Agentic mode yet."
           : undefined;
     const attachmentDisabledReason = documentAttachmentsEnabled && !chatDocumentAttachmentsEnabled
         ? "Document attachment storage is not configured for this deployment."
@@ -394,7 +398,7 @@ const Chat = () => {
             setLlmProfiles(config.llmProfiles ?? []);
             setShowGPT4VOptions(config.showGPT4VOptions);
             setChatDocumentAttachmentsEnabled(config.chatDocumentAttachmentsEnabled);
-            setAgentRuntimeMode(config.agentRuntimeMode ?? "per_agent");
+            setAgentModePolicy(config.agentModePolicy ?? "per_agent");
             setUseSemanticRanker(config.showSemanticRankerOption);
             setShowSemanticRankerOption(config.showSemanticRankerOption);
             setUseQueryRewriting(config.showQueryRewritingOption);
@@ -638,7 +642,8 @@ const Chat = () => {
         api_result?: any,
         attachments: ChatAttachmentInput[] = [],
         documents: ChatDocumentAttachment[] = [],
-        evidenceOptions?: EvidenceMatrixOptions
+        evidenceOptions?: EvidenceMatrixOptions,
+        audio?: PreparedAudioInput[]
     ) => {
         lastQuestionRef.current = question;
 
@@ -693,6 +698,7 @@ const Chat = () => {
                 messages: [...messages, { content: question, role: "user" }],
                 ...(attachments.length ? { attachments } : {}),
                 ...(documents.length ? { document_attachment_ids: documents.map(document => document.id) } : {}),
+                ...(audio?.length ? { audio_attachment_ids: audio.map(item => item.id) } : {}),
                 ...(evidenceOptions?.evidenceMatrix
                     ? {
                           evidence_matrix: true,
@@ -742,6 +748,26 @@ const Chat = () => {
             request["data_groups_id"] = uiPrefsPayload ? uiPrefsPayload.selectedDataGroupIds : null;
             request["selected_scopes"] = uiPrefsPayload ? uiPrefsPayload.selectedScopes : null;
             request["api_result"] = api_result ? api_result : null;
+            if (evidenceOptions?.evidenceMatrix) {
+                const finalResponse = applyYesNoUI(
+                    await runEvidenceMatrixJobApi("chat", request, token, job =>
+                        setEvidenceJobProgress({ stage: job.stage, percent: job.progress_percent })
+                    )
+                );
+                (finalResponse as any).agent_name = agentName;
+                setAnswers([...answers, [question, finalResponse]]);
+                if (typeof finalResponse.session_state === "string" && finalResponse.session_state !== "") {
+                    void historyManager.addItem(
+                        finalResponse.session_state,
+                        [...answers, [question, finalResponse]],
+                        token,
+                        selectTeamData?._id,
+                        conversationIdRef.current
+                    );
+                }
+                setSpeechUrls([...speechUrls, null]);
+                return;
+            }
             const response = await chatApi(request, shouldStream, token);
             if (!response.body) {
                 throw Error("No response body");
@@ -755,6 +781,12 @@ const Chat = () => {
                 // ✨ inject agent_name จาก localStorage
                 (parsedResponse as any).agent_name = agentName;
                 const finalResponse = applyYesNoUI(parsedResponse);
+                if (evidenceOptions?.evidenceMatrix) {
+                    finalResponse.context = {
+                        ...finalResponse.context,
+                        evidence_matrix: { enabled: true, scope: evidenceOptions.attachmentEvidenceScope }
+                    };
+                }
 
                 setAnswers([...answers, [question, finalResponse]]);
                 if (typeof finalResponse.session_state === "string" && finalResponse.session_state !== "") {
@@ -775,6 +807,12 @@ const Chat = () => {
                 // ✨ inject agent_name
                 (parsedResponse as any).agent_name = agentName;
                 const finalResponse = applyYesNoUI(parsedResponse);
+                if (evidenceOptions?.evidenceMatrix) {
+                    finalResponse.context = {
+                        ...finalResponse.context,
+                        evidence_matrix: { enabled: true, scope: evidenceOptions.attachmentEvidenceScope }
+                    };
+                }
 
                 setAnswers([...answers, [question, finalResponse as ChatAppResponse]]);
                 if (typeof finalResponse.session_state === "string" && finalResponse.session_state !== "") {
@@ -794,6 +832,7 @@ const Chat = () => {
         } finally {
             setIsLoading(false);
             setIsStreaming(false);
+            setEvidenceJobProgress(undefined);
         }
     };
 
@@ -825,7 +864,7 @@ const Chat = () => {
                 setLlmProfiles(config.llmProfiles ?? []);
                 setShowGPT4VOptions(config.showGPT4VOptions);
                 setChatDocumentAttachmentsEnabled(config.chatDocumentAttachmentsEnabled);
-                setAgentRuntimeMode(config.agentRuntimeMode ?? "per_agent");
+                setAgentModePolicy(config.agentModePolicy ?? "per_agent");
             });
         };
         window.addEventListener("nexora:llm-profiles-changed", refreshCapabilities);
@@ -1608,6 +1647,11 @@ const Chat = () => {
                                     <UserChatMessage message={lastQuestionRef.current} attachments={turnAttachments[answers.length]} documents={turnDocumentAttachments[answers.length]} />
                                     <div className={styles.chatMessageGptMinWidth}>
                                         <AnswerLoading />
+                                        {evidenceJobProgress && (
+                                            <Typography variant="caption" color="text.secondary">
+                                                Evidence Matrix · {evidenceJobProgress.stage} · {evidenceJobProgress.percent}%
+                                            </Typography>
+                                        )}
                                     </div>
                                 </>
                             )}
@@ -1642,8 +1686,8 @@ const Chat = () => {
                                 clearOnSend
                                 placeholder={t("defaultExamples.placeholder")}
                                 disabled={isLoading}
-                                onSend={(question, attachments, documents, evidenceOptions) =>
-                                    makeApiRequest(question, undefined, attachments, documents, evidenceOptions)
+                                onSend={(question, attachments, documents, evidenceOptions, audio) =>
+                                    makeApiRequest(question, undefined, attachments, documents, evidenceOptions, audio)
                                 }
                                 conversationId={conversationIdRef.current}
                                 agentId={selectedAgent?._id}
@@ -1971,7 +2015,9 @@ const Chat = () => {
                                 {catalogItems.map(item => (
                                     <Paper key={item._id} variant="outlined" sx={{ p: 2 }}>
                                         <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" spacing={1}>
-                                            <Box>
+                                            <Box sx={{ display: "flex", gap: 1.5, alignItems: "flex-start" }}>
+                                                <Avatar variant="rounded" src={item.icon_data_url || undefined}>{item.name?.[0]?.toUpperCase()}</Avatar>
+                                                <Box>
                                                 <Typography fontWeight={700}>{item.name}</Typography>
                                                 <Typography variant="body2">{item.summary}</Typography>
                                                 <Typography variant="subtitle2" sx={{ mt: 1 }}>How to use</Typography>
@@ -1986,6 +2032,7 @@ const Chat = () => {
                                                 <Typography variant="caption" color="text.secondary">
                                                     {item.category} · Created by {item.created_by.name} · {item.publisher_team.name} · v{item.latest_version}
                                                 </Typography>
+                                                </Box>
                                             </Box>
                                             <Typography variant="caption" color={item.installed ? "success.main" : "text.secondary"}>
                                                 {item.installed ? "Installed" : "Installation requires Manage agents permission"}
@@ -2038,7 +2085,9 @@ const Chat = () => {
                                         enterDelay={400}
                                     >
                                         <MenuItem selected={selected} onClick={() => handleSelectAgent(agent)}>
-                                            <ListItemIcon sx={{ minWidth: 28 }}>{selected && <CheckIcon fontSize="small" />}</ListItemIcon>
+                                            <ListItemIcon sx={{ minWidth: 36 }}>
+                                                {selected ? <CheckIcon fontSize="small" /> : <Avatar variant="rounded" src={agent.config?.appearance?.icon_data_url || undefined} sx={{ width: 24, height: 24, fontSize: 12 }}>{agent.agent_name?.[0]?.toUpperCase()}</Avatar>}
+                                            </ListItemIcon>
                                             <ListItemText
                                                 primary={agent.agent_name}
                                                 primaryTypographyProps={{ fontWeight: selected ? 600 : 400, noWrap: true }}

@@ -93,7 +93,7 @@ After adding the overlay:
 3. Confirm NexoraAI JSON logs parse `service`, `environment`, `trace_id`
    and `span_id`.
 4. Invoke one ordinary API route and confirm service `nexoraai` appears in APM.
-5. Invoke one LangGraph Agent that calls a read-only tool. Confirm an
+5. Invoke one Agentic Agent that calls a read-only tool. Confirm an
    `agent.run` span contains a child `tool.execute` span and the model call.
 6. Copy the run ID from Agent Audit and confirm its trace ID correlates to APM.
 7. Inspect span and log samples and verify no prompt, response, tool payload,

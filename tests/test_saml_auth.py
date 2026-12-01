@@ -88,16 +88,22 @@ def provider(**overrides):
 
 def test_jit_identity_uses_name_id_and_never_grants_admin(stores):
     _, identities, _, users = stores
-    identity, user = saml_auth._identity_user(
-        provider(),
-        name_id="stable-name-id",
-        attributes={"mail": ["person@example.com"], "givenName": ["Test"], "surname": ["Person"]},
-    )
+    with pytest.raises(saml_auth.SAMLAuthError, match="license has not been assigned") as error:
+        saml_auth._identity_user(
+            provider(),
+            name_id="stable-name-id",
+            attributes={"mail": ["person@example.com"], "givenName": ["Test"], "surname": ["Person"]},
+        )
 
+    identity = identities.documents[0]
+    user = users.documents[0]
+    assert error.value.status_code == 403
     assert identity["provider"] == "saml:provider-a"
     assert identity["username_normalized"] == "stable-name-id"
     assert user["created_by_auth_provider"] == "saml"
     assert user["is_sys_admin"] is False
+    assert user["active"] is False
+    assert user["license_seat_status"] == "pending"
 
 
 def test_begin_login_records_one_time_request_correlation(stores, monkeypatch):
@@ -194,10 +200,10 @@ def test_relay_state_is_single_use(stores, monkeypatch):
         "expires_at": datetime.now(timezone.utc) + timedelta(minutes=5),
     })
 
-    token, _ = saml_auth.complete_saml_login(
-        provider(), {}, relay_state, acs_url="https://portal/acs", metadata_url="https://portal/metadata"
-    )
-    assert token.startswith(saml_auth.SAML_TOKEN_PREFIX)
+    with pytest.raises(saml_auth.SAMLAuthError, match="license has not been assigned"):
+        saml_auth.complete_saml_login(
+            provider(), {}, relay_state, acs_url="https://portal/acs", metadata_url="https://portal/metadata"
+        )
 
     with pytest.raises(saml_auth.SAMLAuthError, match="state is invalid"):
         saml_auth.complete_saml_login(

@@ -63,8 +63,89 @@ provider invoice.
 **Raw CSV** exports metadata, token counts, price status, cost components, and
 the applied price version under the same System/Team/Personal ACL and filters
 as the page. It does not include prompts, responses, Knowledge, tool data, or
-credentials. **PDF report** exports the visible period summary, coverage, and
-top model costs. Currency is USD in this slice; THB conversion is deferred.
+credentials. **Excel report** provides LLM, document, and audio summaries,
+dimension breakdowns, and separate raw ledgers for model calls, audio usage,
+and document processing. **PDF report** exports the readable management
+summary, data coverage, document processing, audio usage, and top LLM
+breakdowns. Currency is USD in this slice; THB conversion is deferred.
+
+The **Audio** view reports requests, measured transcription minutes, failed
+requests, duration coverage, route/profile/model breakdowns, and estimated USD
+cost. The App measures duration locally before STT. Provider-reported duration
+is retained separately and is preferred for billing; measured duration is the
+fallback when the provider omits usage. **Audio CSV** includes measured,
+provider-reported, and billed seconds, their sources, status, safe error class,
+bytes, and latency. It never includes audio or transcript content. PDF reports
+include the Audio summary, and Excel reports include an **Audio Usage** ledger.
+Scheduled reports use the same data.
+
+## Chargeback
+
+System Administrators use the **Chargeback** tab to turn the open Usage ledger
+into a governed monthly Finance view. Open months remain forecasts; they are
+not invoices and can change as new usage, prices, Audio duration, allocation
+policy, or FX versions arrive.
+
+The control plane provides:
+
+- a 90-day list of observed provider/model/profile/route mappings that have no
+  matching effective Price Catalog version, with a prefilled **Create price
+  version** action;
+- a versioned policy for IANA timezone, USD or THB display, shared monthly USD
+  cost, shared-cost allocation by estimated cost, tokens, or equal active/
+  configured Teams, default markup, and Team budget/markup overrides;
+- linear month-end variable-cost forecasts, full-month shared-cost forecasts,
+  Team budget usage, and hourly automated forecast-budget alerts through the
+  existing authorized Reports & alerts mail policy;
+- immutable manual USD/THB rate versions with effective dates and a required
+  source reference; rates are never scraped or changed automatically;
+- an explicit monthly close action and an audit-preserving Void action; and
+- Finance Excel with Summary, Team Chargeback, User and Agent variable-usage
+  allocation, and Data Quality sheets.
+
+A month can close only after it has ended, LLM Usage and Pricing coverage both
+reach 100%, every successful Audio request is priced, and an effective FX rate
+exists when THB mode is selected. Closing stores the policy, Price Catalog
+outcome, allocation, markup, FX and data-quality snapshot with a SHA-256 digest.
+It does not modify the raw Usage ledger. Voiding retains the original snapshot
+and requires a reason; a later close creates a new revision.
+
+If an immutable historical model call was recorded as **Unpriced**, an open
+Chargeback may calculate it using a later Price Catalog version whose effective
+date covers that call. The Dashboard states how many calls were priced this way.
+This calculation is request-local: the original Usage ledger and its Unpriced
+snapshot remain unchanged. Closing the month freezes the calculated result and
+the supporting data-quality evidence in the Finance snapshot.
+
+Team chargeback is the authoritative allocated amount. User and Agent sheets
+are supporting variable-usage allocations and deliberately do not redistribute
+Team shared cost or markup. Forecasts scale observed variable cost linearly by
+elapsed month time and include the full configured monthly shared cost; they
+are planning estimates, not guaranteed provider bills.
+
+## Automatic reports and alerts
+
+System Administrators use **Reports & alerts** to create System or Team
+policies. A policy selects a daily, weekly, or monthly schedule, IANA timezone,
+mail profile, authorized recipients, and PDF/Excel attachments. System policies
+may use only a System Mail Profile. Team policies may use only a shared Mail
+Profile belonging to that Team. A recipient
+must still be active, have a valid email address, and be authorized to view the
+System or Team report when delivery occurs.
+
+Alerts can monitor a monthly USD budget, Usage coverage, and Pricing coverage.
+The minimum model-call threshold prevents low-volume coverage noise; the
+cooldown prevents repeated messages for the same condition. Delivery and alert
+history stores operational metadata only. A MongoDB lease and idempotency key
+prevent duplicate scheduled reports when more than one App replica runs the
+worker. **Run now** sends only the selected policy and records a separate manual
+delivery run. The email body states its actual schedule and includes reported
+and unavailable model calls, input/output/reasoning tokens, pricing gaps,
+document processing, audio success/failure/duration, and the leading Team,
+User, Agent, route, provider, model, and profile breakdowns. Complete ledgers
+remain in the attachments. A report with no matching Price Catalog rate shows
+**Unpriced**, not `$0`, because missing pricing must not be presented as free
+usage.
 
 Records created before this feature remain visible, but dimensions that were
 not stored historically appear as `Unknown`. Legacy Azure Document
@@ -91,18 +172,22 @@ the historical email value.
    My usage sees only their own records.
 8. As System Admin, add one provider-token price version and one Local AI TCO
    version. Verify matching usage is priced and unmatched usage stays Unpriced.
-9. Export Raw CSV and PDF report, then verify their scope, date range, cost
+9. Export Raw CSV, Excel, and PDF reports, then verify their scope, date range, cost
    disclaimer, and absence of prompt/response content.
+10. Create a disabled report policy, verify its Team/mail/recipient validation,
+    enable it, select **Run now**, and confirm the attachments and Run history.
+11. Set a temporary coverage threshold above the current value and confirm one
+    alert and its delivery status; restore the intended threshold afterward.
 
 Focused automated tests:
 
 ```bash
-.venv/bin/pytest -q tests/test_token_usage.py tests/test_usage_pricing.py tests/test_usage_analytics.py tests/test_usage_analytics_routes.py
+.venv/bin/pytest -q tests/test_token_usage.py tests/test_usage_pricing.py tests/test_usage_analytics.py tests/test_usage_analytics_routes.py tests/test_usage_automation.py
 ```
 
 ## Deferred work
 
-Provider billing reconciliation/import, THB conversion policy, budgets/alerts,
-Excel export, scheduled reports, tool/error/latency telemetry,
-retention/rollups, and database indexes for very large deployments remain
-follow-up slices.
+Provider billing reconciliation/import, THB conversion policy, closed
+chargeback periods, markup/shared-cost allocation, tool/error/latency
+telemetry, retention/rollups, and database indexes for very large deployments
+remain follow-up slices.

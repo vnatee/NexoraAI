@@ -179,6 +179,8 @@ def test_inventory_is_capacity_focused_and_omits_sensitive_source_fields():
     assert inventory["summary"]["ready_workers"] == 2
     assert inventory["summary"]["gpus"] == 2
     assert inventory["summary"]["ready_models"] == 1
+    assert inventory["summary"]["multi_worker_models"] == 1
+    assert inventory["summary"]["stuck_instances"] == 0
     assert inventory["summary"]["ready_clusters"] == 1
     assert inventory["clusters"] == [
         {
@@ -203,6 +205,9 @@ def test_inventory_is_capacity_focused_and_omits_sensitive_source_fields():
     assert first_gpu["memory_schedulable_bytes"] == 30_000
     assert first_gpu["memory_available_bytes"] == 30_000
     assert inventory["generated_at"].endswith("+00:00")
+    assert inventory["models"][0]["ready_workers"] == 2
+    assert inventory["models"][0]["multi_worker_ready"] is True
+    assert inventory["models"][0]["operational_state"] == "ready"
     assert "must-not-leak" not in rendered
     assert "private-device-id" not in rendered
     assert "10.0.0.10" not in rendered
@@ -338,6 +343,11 @@ async def test_gpustack_model_scale_reads_source_then_sends_allowlisted_update(m
                     "name": "private-qwen",
                     "source": "huggingface",
                     "huggingface_repo_id": "Qwen/Qwen3-8B",
+                    "backend": "vLLM",
+                    "categories": ["llm"],
+                    "cluster_id": 2,
+                    "enable_model_route": True,
+                    "placement_strategy": "spread",
                     "env": {"SECRET": "must-not-pass"},
                 }
             )
@@ -361,9 +371,131 @@ async def test_gpustack_model_scale_reads_source_then_sends_allowlisted_update(m
             "source": "huggingface",
             "replicas": 3,
             "huggingface_repo_id": "Qwen/Qwen3-8B",
+            "backend": "vLLM",
+            "categories": ["llm"],
+            "cluster_id": 2,
+            "enable_model_route": True,
+            "placement_strategy": "spread",
         },
     )
     assert "SECRET" not in str(requests)
+
+
+@pytest.mark.asyncio
+async def test_gpustack_readiness_detects_unsynchronized_instance_cache(monkeypatch):
+    workers, models, instances, clusters = _inventory_payloads()
+    models["items"][0]["categories"] = ["embedding"]
+
+    class Response:
+        def __init__(self, payload, status_code=200, path="/v2/models"):
+            self.payload = payload
+            self.status_code = status_code
+            self.request = private_control_plane.httpx.Request("POST", f"http://gpustack{path}")
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise private_control_plane.httpx.HTTPStatusError(
+                    "failed", request=self.request, response=self
+                )
+
+        def json(self):
+            return self.payload
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, path, **_kwargs):
+            payload = {
+                "/v2/workers": workers,
+                "/v2/models": models,
+                "/v2/model-instances": instances,
+                "/v2/clusters": clusters,
+            }[path]
+            return Response(payload, path=path)
+
+        async def post(self, path, **_kwargs):
+            return Response(
+                {
+                    "code": 503,
+                    "reason": "ServiceUnavailable",
+                    "message": "ModelInstance cache is not synchronized",
+                },
+                503,
+                path,
+            )
+
+    monkeypatch.setattr(
+        private_control_plane.httpx, "AsyncClient", lambda **_kwargs: Client()
+    )
+    result = await GPUStackControlPlaneClient(
+        {"base_url": "http://gpustack:80", "timeout_seconds": 30}
+    ).readiness()
+
+    assert result["status"] == "unavailable"
+    assert result["models"][0]["error_code"] == "model_instance_cache_unsynchronized"
+    assert "ModelInstance cache" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_gpustack_readiness_skips_intentionally_stopped_models(monkeypatch):
+    workers, models, instances, clusters = _inventory_payloads()
+    models["items"][0]["categories"] = ["embedding"]
+    models["items"].append(
+        {
+            "id": 11,
+            "name": "stopped-chat",
+            "state": "pending",
+            "replicas": 0,
+            "ready_replicas": 0,
+            "categories": ["llm"],
+        }
+    )
+
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, path, **_kwargs):
+            return Response(
+                {
+                    "/v2/workers": workers,
+                    "/v2/models": models,
+                    "/v2/model-instances": instances,
+                    "/v2/clusters": clusters,
+                }[path]
+            )
+
+        async def post(self, _path, **_kwargs):
+            return Response({"data": [{"embedding": [0.1]}]})
+
+    monkeypatch.setattr(
+        private_control_plane.httpx, "AsyncClient", lambda **_kwargs: Client()
+    )
+    result = await GPUStackControlPlaneClient(
+        {"base_url": "http://gpustack:80", "timeout_seconds": 30}
+    ).readiness()
+
+    assert result["status"] == "ready"
+    assert result["summary"]["models_checked"] == 1
+    assert result["models"][1]["status"] == "skipped"
+    assert result["models"][1]["error_code"] == "intentionally_stopped"
 
 
 @pytest.mark.asyncio
@@ -705,6 +837,51 @@ async def test_private_llm_admin_inventory_requires_system_admin(client, monkeyp
     assert called
     body = await response.get_json()
     assert body["summary"]["ready_workers"] == 2
+
+
+@pytest.mark.asyncio
+async def test_private_llm_readiness_requires_admin_and_returns_content_free_status(client, monkeypatch):
+    calls = []
+
+    class ControlPlane:
+        async def readiness(self):
+            return {
+                "checked_at": "2026-11-30T00:00:00+00:00",
+                "status": "ready",
+                "summary": {
+                    "models_checked": 1,
+                    "models_ready": 1,
+                    "stuck_instances": 0,
+                    "ready_workers": 2,
+                    "workers": 2,
+                },
+                "models": [
+                    {
+                        "model_id": 10,
+                        "model": "private/qwen",
+                        "status": "ready",
+                        "error_code": None,
+                        "latency_ms": 12,
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(
+        app, "_require_system_admin", lambda claims: calls.append(claims) or {"_id": "admin-1"}
+    )
+    monkeypatch.setattr(app, "_private_llm_client", lambda: ControlPlane())
+    monkeypatch.setattr(
+        app, "insert_integration_lifecycle_event", lambda **event: calls.append(event)
+    )
+
+    response = await client.post("/admin/private-llm/readiness")
+
+    assert response.status_code == 200
+    body = await response.get_json()
+    assert body["status"] == "ready"
+    assert body["models"][0]["latency_ms"] == 12
+    assert calls[-1]["action"] == "private_llm_readiness"
+    assert "prompt" not in str(calls[-1]).lower()
 
 
 @pytest.mark.asyncio

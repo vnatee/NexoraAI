@@ -169,6 +169,21 @@ the evidence scope:
 The first attachment is treated as the checklist. In **Knowledge only** mode it
 must not be cited as proof of its own requirements.
 
+When the answer contains the required eight-column Evidence Matrix, the answer
+shows its requirement count and **CSV** and **Excel** download actions. The
+export contains only the matrix columns: Requirement, Status, Explanation,
+Evidence, Source file, Page, Confidence, and Gap. It does not include the
+Prompt, trace, or other hidden context. If the model does not return a valid
+matrix or uses an unsupported Status, the interface explains that export is
+unavailable instead of producing an unreliable spreadsheet.
+
+Evidence Matrix evaluation runs as a recoverable background job. Chat and Ask
+show the current stage and progress percentage while it runs. The server keeps
+the request and result encrypted, validates the returned rows before enabling
+export, and can recover an interrupted job after an application restart. A
+failed job can be retried up to the configured limit. Job data is removed with
+the conversation or automatically after its short retention period.
+
 ## 7. Read and verify an answer
 
 ### Citations
@@ -274,13 +289,27 @@ approved Team classification.
 
 **My Usage** shows only your authorized personal usage. Depending on available
 data, filters include date range, daily/weekly/monthly bucket, Provider, Model,
-Agent, processing Profile, File type, and Document scope.
+Agent, Agent mode, LLM route, processing Profile, File type, and Document
+scope. Usage coverage means the model returned token data; pricing coverage
+means those tokens matched the administrator's effective Price Catalog.
+
+Raw CSV contains the most detailed model-call ledger. Excel separates the
+summary, ownership, Agent mode, route, provider, model, and profile views. PDF
+is the readable report. Estimated cost is not a provider invoice.
 
 Team or System administrators may see broader **Usage Analytics** scopes. A
 missing Team or User breakdown usually means your role is intentionally limited
 to personal data.
 
 ## 11. Profile and password
+
+### Audio attachments
+
+Audio input accepts MP3, M4A/MP4, OGG, WAV, and WebM files up to 25 MB. The
+maximum duration is set by the selected Audio Profile; the default is 600
+seconds. A conversation can retain up to ten audio attachments. If a clip is
+too long, the App rejects it before sending it to the transcription provider.
+Audio and transcript content are not copied into Usage Analytics.
 
 Open the account menu and select **My profile**. Account information can include
 name, email, employee ID, telephone number, active status, and Teams.

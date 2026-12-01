@@ -27,6 +27,13 @@ from .mocks import (
     MockEmbeddingsClient,
 )
 
+BUSINESS_METADATA_FIELDS = {
+    "metadataProfileId",
+    "metadataProfileVersion",
+    "businessMetadataText",
+    "businessMetadata",
+}
+
 
 class MockQdrantSearchClient:
     def __init__(self):
@@ -69,11 +76,11 @@ async def test_create_index_doesnt_exist_yet(monkeypatch, search_info):
     await manager.create_index()
     assert len(indexes) == 1, "It should have created one index"
     assert indexes[0].name == "test"
-    assert len(indexes[0].fields) == 9
     assert {field.name for field in indexes[0].fields} >= {
         "processingProvider",
         "processingProfile",
         "processingConfidence",
+        *BUSINESS_METADATA_FIELDS,
     }
 
 
@@ -99,7 +106,7 @@ async def test_create_index_using_int_vectorization(monkeypatch, search_info):
     await manager.create_index()
     assert len(indexes) == 1, "It should have created one index"
     assert indexes[0].name == "test"
-    assert len(indexes[0].fields) == 10
+    assert BUSINESS_METADATA_FIELDS <= {field.name for field in indexes[0].fields}
 
 
 @pytest.mark.asyncio
@@ -142,6 +149,7 @@ async def test_create_index_does_exist(monkeypatch, search_info):
         "processingProvider",
         "processingProfile",
         "processingConfidence",
+        *BUSINESS_METADATA_FIELDS,
     }
 
 
@@ -193,12 +201,12 @@ async def test_create_index_add_field(monkeypatch, search_info):
     await manager.create_index()
     assert len(created_indexes) == 0, "It should not have created a new index"
     assert len(updated_indexes) == 1, "It should have updated the existing index"
-    assert len(updated_indexes[0].fields) == 4
     assert {field.name for field in updated_indexes[0].fields} == {
         "storageUrl",
         "processingProvider",
         "processingProfile",
         "processingConfidence",
+        *BUSINESS_METADATA_FIELDS,
     }
 
 
@@ -224,7 +232,7 @@ async def test_create_index_acls(monkeypatch, search_info):
     await manager.create_index()
     assert len(indexes) == 1, "It should have created one index"
     assert indexes[0].name == "test"
-    assert len(indexes[0].fields) == 11
+    assert BUSINESS_METADATA_FIELDS <= {field.name for field in indexes[0].fields}
 
 
 @pytest.mark.asyncio

@@ -1,9 +1,21 @@
 # Agent mail integrations
 
-InsightSphere supports Team Mail Profiles for Microsoft 365, Gmail, and generic
-IMAP/POP3 plus SMTP. A Team Admin creates a profile in **Admin Management >
-Integrations > Mail**, then assigns it to an Agent with `Read` and/or `Send`
-permission.
+InsightSphere separates mail ownership into three types:
+
+- **System Mail Profile**: a System Administrator-managed shared mailbox for
+  platform reports, alerts, and future System services. Create it under
+  **System administration > System mail profiles**. It cannot be assigned to a
+  Team or Agent.
+- **Team Mail Profile**: a Team-owned shared mailbox or Personal account
+  template. A Team Admin creates it under **Admin Management > Integrations >
+  Mail** and may assign it to an Agent with `Read` and/or `Send` permission.
+- **Personal mail account**: one User's encrypted credentials and mailbox under
+  **My email accounts**. It exists only beneath a Personal Team Mail Profile;
+  it is not a System or Team shared mailbox.
+
+The Platform Integration Catalog may hold an unassigned Mail Profile while it
+is being prepared. Catalog, System, and Team ownership are explicit and are not
+interchangeable through profile editing.
 
 A profile has one account mode:
 
@@ -24,10 +36,15 @@ Team and User credentials are encrypted at rest with
 when the related User account or Team Mail Profile is disconnected. Keep the
 same encryption key across application replicas and restarts.
 
-A System Admin can also create and test a connection in the unassigned Platform
+A System Admin can create and test a connection in the unassigned Platform
 Integration Catalog before a Team exists. It cannot be bound to an Agent until
 the System Admin assigns it to one Team. Direct edit requests cannot silently
 move an assigned connection between Teams.
+
+System usage reports and alerts accept only a System Mail Profile. Team reports
+and alerts accept only a shared Mail Profile owned by that Team. A Mail Profile
+cannot be deleted while an Agent binding or report/alert policy still refers to
+it.
 
 ## Microsoft 365
 
@@ -95,11 +112,13 @@ Common defaults are IMAP over TLS `993`, POP3 over TLS `995`, SMTP with STARTTLS
   Agent's Team **Manage agents** permission.
 - Mail content and credentials must not be written to application logs, audit
   metadata, or telemetry.
-- LangGraph Playground provides **Test** and **Live** Mail modes. Test executes
-  Mail Binding validation and returns a simulated result without contacting the
-  provider. Live behaves like the Agent runtime and may send multiple messages
-  with To, CC, and BCC subject to the binding's recipient policy. Neither mode
-  enables any non-mail write tool.
+- Agentic Playground provides Integration **Test** and **Live** modes. Test
+  executes Mail Binding validation and returns a simulated result without
+  contacting the provider; write Integrations without a governed simulator are
+  blocked. Live behaves like the Agent runtime. **Ask** requires confirmation
+  for each Live Run and permits at most one write action; **Full access** permits
+  multiple write calls during that Run. Team, Agent, Tool, Integration, and
+  Guardrail policy still apply.
 
 ## Current limitations
 

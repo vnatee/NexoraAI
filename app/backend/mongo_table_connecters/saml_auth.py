@@ -117,8 +117,10 @@ def _identity_user(
         {"provider": provider_key, "username_normalized": subject, "delete_at": None}
     )
     if identity:
-        user = users_collection.find_one({"_id": identity["user_id"], "delete_at": None, "active": True})
-        if not user:
+        user = users_collection.find_one({"_id": identity["user_id"], "delete_at": None})
+        if user and user.get("license_seat_status") == "pending":
+            raise SAMLAuthError("Your identity is verified, but an InsightSphere license has not been assigned", status_code=403)
+        if not user or user.get("active", True) is not True:
             raise SAMLAuthError("The application user is disabled or unavailable", status_code=403)
         return identity, user
     email = _allowed_email(provider, attributes, subject)
@@ -150,7 +152,8 @@ def _identity_user(
         "last_name": _attribute(attributes, str(provider.get("last_name_attribute") or "lastName")),
         "employee_id": "",
         "tel": "",
-        "active": True,
+        "active": False,
+        "license_seat_status": "pending",
         "is_sys_admin": False,
         "created_by_auth_provider": "saml",
     }
@@ -177,7 +180,10 @@ def _identity_user(
         users_collection.delete_one({"_id": user_id})
         identities_collection.delete_one({"_id": identity["_id"]})
         raise
-    return identity, user
+    raise SAMLAuthError(
+        "Your identity is verified, but an InsightSphere license has not been assigned",
+        status_code=403,
+    )
 
 
 def complete_saml_login(

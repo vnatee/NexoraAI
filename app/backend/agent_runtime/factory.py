@@ -23,6 +23,7 @@ from agent_runtime.policy import ToolExecutionPolicy
 from agent_runtime.runtime import AgentRuntime, AgentRuntimeConfig
 from agent_runtime.tools import ToolRegistry, ToolRuntimeContext
 from approaches.approach import Approach
+from core.agent_modes import AGENTIC_MODE, effective_agent_mode
 from core.attachment_retrieval import (
     ATTACHMENT_SECURITY_INSTRUCTION,
     REQUIREMENTS_EVIDENCE_MATRIX_INSTRUCTION,
@@ -293,10 +294,10 @@ async def create_agent_runtime(
             child = get_agent_by_id(str(child_id))
             if not is_active_agent(child):
                 continue
-            if (
-                str((child.get("config") or {}).get("runtime") or "legacy")
-                != "langgraph"
-            ):
+            if effective_agent_mode(
+                child.get("config"),
+                os.getenv("AGENT_MODE_POLICY", "per_agent"),
+            ) != AGENTIC_MODE:
                 continue
             selected_subagents.append(
                 SubagentSpec(

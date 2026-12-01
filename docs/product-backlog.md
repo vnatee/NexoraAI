@@ -10,9 +10,12 @@ The product owner moved the following items to an unscheduled backlog on
 1. Automated Playground test cases and evaluation sets.
 2. Side-by-side Active Agent versus private-revision comparison.
 3. Playground attachments.
-4. Playground testing for write capabilities other than the implemented
-   Test/Live Mail Send modes (for example REST writes, messaging, business
-   documents, or write-capable MCP tools).
+4. **First governed cross-Integration execution slice implemented:** Playground
+   retains Test/Live, adds Live Ask/Full access, allows policy-bounded REST,
+   messaging, business-document, Mail, and write-capable MCP actions in Live,
+   shows configured Integration categories and those used in each Run, and
+   blocks non-Mail writes in Test until a simulator exists. True per-tool
+   pause/resume approval and simulators for non-Mail writes remain backlog.
 5. Trace export and comparison across revisions.
 
 ## Deferred — Full external Customer Portal
@@ -147,17 +150,31 @@ Priority order agreed with the product owner:
    operator-supplied, non-persisted topic-matching probe prompt, and Semantic
    Chat requests omit `model`. Preserve InsightSphere Agent, Knowledge, Tool,
    and Team governance.
-3. **P1.3 Private model control plane — P1.3a implemented.** The supported
+3. **P1.3 Private model control plane — P1.3a and the P1.3b software foundation
+   implemented.** The supported
    InsightSphere Gateway + GPUStack + vLLM topology now has a pinned optional
    Compose control plane, private health visibility, worker/model lifecycle,
    sizing, controlled rollout/rollback, backup and production-acceptance
-   runbooks. P1.3b remains: governed inventory/capacity visibility and tested
-   multi-worker rollout/rollback automation.
-4. **P1.4 Usage and policy reconciliation — foundation implemented.** The
-   versioned USD Price Catalog, provider-token and Local AI TCO estimates,
-   pricing coverage, Raw CSV, and PDF report are implemented without prompt or
-   response content. Gateway/provider billing reconciliation, THB conversion,
-   budgets, and policy decisions remain backlog work.
+   runbooks. Governed inventory now shows heartbeat freshness, replica
+   distribution, distinct Ready workers and stuck instances; content-free
+   inference readiness and spread-preserving scale operations are implemented.
+   P1.3b acceptance remains open until two real workers pass placement,
+   failover, recovery and rollback drills under load.
+4. **P1.4 Usage, cost, and Chargeback Phase 2 — implemented pending browser
+   acceptance.** The
+   model-call ledger, immutable effective-price snapshot, versioned USD Price
+   Catalog, provider-token and Local AI TCO estimates, separate usage/pricing
+   coverage, Team/User/Agent mode/route/provider/model/profile breakdowns, Raw
+   CSV, Excel workbook, PDF report, scheduled System/Team report delivery, and
+   monthly-cost/usage-coverage/pricing-coverage alerts are implemented without
+   prompt or response content. Chargeback Phase 2 adds pricing-gap diagnosis,
+   Team budgets and month-end forecasts, versioned manual USD/THB rates,
+   shared-cost allocation, markup, immutable monthly close/void snapshots,
+   Team chargeback plus User/Agent supporting variable allocations, Finance
+   Excel, controlled open-period repricing without raw-ledger mutation, and
+   forecast-budget alerts. Gateway/provider invoice reconciliation,
+   automated FX sourcing, tax, invoice generation, and accounting-system posting
+   remain backlog work.
 5. **P1 security gate.** Run dependency/secret/SAST/container/IaC scans and a
    focused penetration test after the gateway slices stabilize. Existing ACL,
    read-only database, tool-policy, guardrail, encrypted-secret and audit
@@ -204,7 +221,7 @@ approved this direction on 2026-08-21.
   use OCR-only text extraction or reject the attachment with a clear reason;
   supported models may receive normalized image parts.
 - Keep the attachment request contract provider-neutral and adapt it separately
-  for Legacy and LangGraph/OpenAI-compatible runtimes.
+  for Knowledge and Agentic/OpenAI-compatible execution.
 - Compose prompts from validated attachment references and extracted text; do
   not interpolate storage paths, untrusted filenames, or raw provider payloads
   into system instructions.
@@ -222,6 +239,12 @@ approved this direction on 2026-08-21.
   explanation, Knowledge RAG file, page, and supporting quote.
 - Distinguish supported, partially supported/conflicting, missing, and
   insufficient-evidence outcomes. Allow export to Excel/CSV in a later phase.
+- Current implementation provides authenticated CSV/XLSX export and a durable,
+  encrypted, owner-scoped evaluation job with progress, lease recovery, bounded
+  retry, structured server-side row validation, and conversation/TTL cleanup.
+  Product scope is accepted at this level pending browser Acceptance Test.
+  True requirement batching, per-requirement progress, partial retry, and a
+  Legal-specific workflow are optional backlog items, not current work.
 
 ### Delivery milestones
 
@@ -231,7 +254,7 @@ approved this direction on 2026-08-21.
    temporary conversation RAG.
 3. Requirement-to-evidence matrix with page-aware Knowledge RAG citations.
 4. Per-Agent vision capability and OCR-only versus multimodal execution in both
-   Legacy and LangGraph runtimes.
+   Knowledge and Agentic modes.
 5. Speech improvements, provider-neutral server transcription, camera capture,
    **Save to Knowledge**, retention controls, and result export.
 
@@ -241,11 +264,11 @@ scanning integration point, prompt-injection boundaries for extracted content,
 TTL deletion, and no public attachment URLs.
 
 Current delivery state (2026-08-21): the initial request-local image portion of
-milestone 1 is checkpointed for the Legacy vision
+milestone 1 is checkpointed for Knowledge Agent vision
 runtime, including previews/removal, client/server limits, signature checks,
 per-model Portal configuration and live image-input capability probes,
 controlled capability errors, citation separation, and diagnostic redaction.
-Managed Legacy models no longer require the Azure Knowledge Vision environment
+Managed Knowledge Agent models no longer require the Azure Knowledge Vision environment
 feature merely to process a user attachment. Milestone 2 has started with a
 provider-neutral async `AttachmentStore` contract and a private local/container
 reference adapter covering owner/conversation ACLs, filename normalization,
@@ -263,10 +286,10 @@ unconfigured. Native bounded extraction and a
 Mongo/local-compatible temporary AttachmentIndex
 are now present with file/page provenance, TTL, exact owner/conversation scope,
 background status transitions, local lexical ranking, and deletion-race cleanup.
-Ready-only temporary retrieval is now integrated into Legacy and LangGraph
+Ready-only temporary retrieval is now integrated into Knowledge and Agentic
 Chat/Ask. It rechecks owner/conversation scope, bounds source text, labels
 extracted chunks as untrusted evidence, and returns sanitized file/page citation
-names without storage paths. LangGraph can search selected temporary documents
+names without storage paths. Agentic mode can search selected temporary documents
 even when enterprise Knowledge is disabled. The shared Chat/Ask composer now
 selects supported documents locally, uploads them on Send with stable idempotency
 IDs, displays extraction progress/errors/removal, and sends only ready IDs.
@@ -276,12 +299,12 @@ and the backend replaces client-supplied image policy, classifies validated
 request attachments deterministically, selects Vision only when an image is
 present, and rejects disabled document retrieval. Selected documents now use a
 Thai/English prompt-intent scope (`uploaded_only`, `knowledge_only`, or `both`)
-in both Legacy and LangGraph, with attachment-only as the safe fallback so
+in both Knowledge and Agentic modes, with attachment-only as the safe fallback so
 unrelated permanent RAG results are not merged into summaries. Temporary
 citations now open through a private ready-only owner/conversation-scoped route,
 not the permanent Knowledge content route. Scanned-document OCR fallback and
 interrupted-extraction recovery are implemented. A real malware-scanner
-adapter, LangGraph image input, and finer per-model OCR/vision routing remain
+adapter, Agentic image input, and finer per-model OCR/vision routing remain
 pending.
 
 The first requirement-to-evidence slice is implemented in the shared Chat/Ask
@@ -293,11 +316,12 @@ first attachment as the checklist, preserves owner/conversation checks and the
 Knowledge ACL filter, prohibits the checklist from being treated as proof,
 broadens Knowledge retrieval, and enforces a fixed Markdown matrix with
 requirement, status, explanation, evidence quote, source file, page,
-confidence, and gap columns. Legacy and LangGraph receive the same
+confidence, and gap columns. Knowledge and Agentic modes receive the same
 backend-enforced workflow contract. This synchronous first slice reads at most
 20 temporary chunks / 24,000 source characters; long-document batch
-evaluation, server-validated row JSON, and CSV/Excel export remain future
-phases.
+evaluation, stable requirement IDs, independent server-side row evaluation,
+and progress/retry remain future phases. Valid eight-column Markdown results
+now support bounded CSV and server-validated XLSX export.
 
 ## Approved roadmap — governed web knowledge
 
@@ -410,13 +434,19 @@ See `docs/agent-catalog.md`.
 
 Prioritized follow-up work:
 
-1. Controlled upgrade with version diff, explicit approval, rollback, and
-   preservation of Team-local MCP/integration/Data Group bindings.
-   Include editing/versioning of System-owned templates through the same review
-   workflow; Phase 1 creates their initial immutable version.
+1. **Controlled Team upgrade — implemented pending browser acceptance.**
+   Three-way version diff, review-only private revision, conflict handling,
+   explicit maker/reviewer approval with System Administrator override,
+   fingerprint revalidation, Team-local MCP/integration binding preservation,
+   rejection, atomic promotion, and rollback are implemented. Editing and
+   versioning of System-owned templates through a publication review workflow
+   remains follow-up work; the current UI creates their initial immutable
+   version.
 2. Strong revocation policy for already installed copies, including active-run
    behavior, notification, grace periods, and emergency disable semantics.
-3. Catalog approval workflow and separation of publisher/reviewer duties.
+3. Catalog publication approval and separation of publisher/reviewer duties.
+   Upgrade approval already separates the preparer and reviewer except for an
+   audited System Administrator override.
 4. Catalog audit query/export UI and retention policy.
 5. Dependency compatibility report before installation, with model/profile,
    integration type, Knowledge, and license checks.
@@ -574,7 +604,7 @@ Planned commercial capabilities:
   renewal, configurable grace period, and explicit active/grace/expired/
   revoked/invalid states.
 - Edition and feature entitlements for limits such as users, Teams, Agents,
-  managed providers/models, OCR engines, LangGraph, MCP/tools, dashboards,
+  managed providers/models, OCR engines, Agentic execution, MCP/tools, dashboards,
   API access, HA replicas, and local/cloud deployment modes.
 - Signed license key or license document import for offline/on-premises
   deployments, plus optional online activation and revocation for connected

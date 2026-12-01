@@ -22,7 +22,7 @@ import {
     isUsingSamlLogin
 } from "../../authConfig";
 import styles from "./LoginPage.module.css";
-import appLogo from "../../../public/insight_sphere_new.png";
+import { SystemLogo } from "../../components/SystemLogo/SystemLogo";
 import { RegisterDialog } from "../../components/LoginButton/RegisterDialog";
 import { check_user_login, check_waiting_approve, register } from "../../api/api";
 import { AuthStorage } from "../../utill/authStorage";
@@ -272,7 +272,7 @@ const LoginPage = ({ onLoginSuccess }: LoginPageProps) => {
             <div className={styles.loginCard}>
                 {/* ── Logo ── */}
                 <div className={styles.logoContainer}>
-                    <img src={appLogo} alt="InsightSphere" className={styles.logo} />
+                    <SystemLogo alt="InsightSphere" className={styles.logo} />
                     <h1 className={styles.title}>InsightSphere</h1>
                     <p className={styles.subtitle}>Sign in to your account</p>
                 </div>

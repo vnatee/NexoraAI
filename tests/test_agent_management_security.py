@@ -171,6 +171,50 @@ async def test_edit_agent_requires_private_revision_for_active_agent(client, mon
 
 
 @pytest.mark.asyncio
+async def test_delete_installed_agent_closes_catalog_installation(client, monkeypatch):
+    calls = []
+    audits = []
+    monkeypatch.setattr(
+        backend_app,
+        "_require_team_access",
+        lambda *args, **kwargs: (
+            {"_id": "manager-1"},
+            {"_id": "team-1", "agent_id": ["agent-1"]},
+        ),
+    )
+    monkeypatch.setattr(
+        backend_app,
+        "get_agent_by_id",
+        lambda _agent_id: {"_id": "agent-1", "lifecycle_status": "active"},
+    )
+    monkeypatch.setattr(backend_app, "delete_agent_cascade", lambda *args, **kwargs: {"agents": 1})
+    monkeypatch.setattr(
+        backend_app,
+        "deactivate_installations_for_agent",
+        lambda agent_id, **kwargs: calls.append((agent_id, kwargs)) or 1,
+    )
+
+    class AuditCollection:
+        def insert_one(self, document):
+            audits.append(document)
+
+    class Database:
+        def __getitem__(self, _name):
+            return AuditCollection()
+
+    monkeypatch.setattr(backend_app, "get_database", lambda: Database())
+
+    response = await client.post(
+        "/delete_agent", json={"team_id": "team-1", "agent_id": "agent-1"}
+    )
+
+    assert response.status_code == 200
+    assert calls[0][0] == "agent-1"
+    assert calls[0][1]["reason"] == "team_agent_deleted"
+    assert audits[0]["event_type"] == "catalog_installation_removed"
+
+
+@pytest.mark.asyncio
 async def test_begin_agent_revision_adds_private_revision_to_team(client, monkeypatch):
     updates = []
     audits = []
@@ -433,13 +477,14 @@ async def test_playground_rejects_active_agent_without_running_model(client, mon
 
 @pytest.mark.asyncio
 async def test_playground_runs_team_draft_with_server_safe_tool_policy(client, monkeypatch):
+    monkeypatch.setenv("DISABLE_AGENT_AUDIT_PERSISTENCE", "true")
     captured = {}
     agent = {
         "_id": "draft-1",
         "agent_name": "Draft Agent",
         "lifecycle_status": "draft",
         "prompt": {"role": "Assistant", "task": "Answer safely"},
-        "config": {"runtime": "langgraph", "llm_profile_id": "system"},
+        "config": {"agent_mode": "agentic", "llm_profile_id": "system"},
     }
     monkeypatch.setattr(
         backend_app,
@@ -496,7 +541,7 @@ async def test_playground_runs_team_draft_with_server_safe_tool_policy(client, m
     monkeypatch.setattr(
         backend_app, "_apply_temporary_attachment_retrieval", temporary_retrieval
     )
-    monkeypatch.setattr(backend_app, "_use_langgraph_runtime", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(backend_app, "_use_agentic_mode", lambda *_args, **_kwargs: True)
 
     class Runtime:
         async def run(self, runtime_messages):
@@ -521,6 +566,22 @@ async def test_playground_runs_team_draft_with_server_safe_tool_policy(client, m
                                     )
                                 }
                             ),
+                        }
+                    ],
+                    "execution_trace": [],
+                }
+            if runtime_messages[-1]["content"] == "mail simulated":
+                return {
+                    "content": "Email was sent",
+                    "iterations": 1,
+                    "model_calls": [],
+                    "tool_trace": [
+                        {
+                            "name": "mail_send",
+                            "source": "mail:profile-1",
+                            "risk_level": "write",
+                            "is_error": False,
+                            "output": json.dumps({"sent": False, "simulated": True}),
                         }
                     ],
                     "execution_trace": [],
@@ -564,7 +625,8 @@ async def test_playground_runs_team_draft_with_server_safe_tool_policy(client, m
     assert response.status_code == 200
     assert payload["answer"] == "Safe answer"
     assert payload["diagnostics"]["safe_mode"] is True
-    assert payload["diagnostics"]["mail_mode"] == "test"
+    assert payload["diagnostics"]["execution_mode"] == "test"
+    assert payload["diagnostics"]["live_permission"] == "ask"
     assert [step["kind"] for step in payload["diagnostics"]["steps"]] == [
         "input",
         "guardrail",
@@ -583,7 +645,8 @@ async def test_playground_runs_team_draft_with_server_safe_tool_policy(client, m
     assert captured["allowed_risk_levels"] == frozenset({"read", "render", "write"})
     assert captured["allowed_write_source_prefixes"] == frozenset({"mail"})
     assert captured["max_approved_write_calls"] is None
-    assert captured["runtime_metadata"]["playground_mail_mode"] == "test"
+    assert captured["runtime_metadata"]["playground_execution_mode"] == "test"
+    assert captured["runtime_metadata"]["playground_live_permission"] == "ask"
 
     attachment_id = "11111111-1111-4111-8111-111111111111"
     conversation_id = "22222222-2222-4222-8222-222222222222"
@@ -620,22 +683,54 @@ async def test_playground_runs_team_draft_with_server_safe_tool_policy(client, m
             ],
             "selected_scopes": ["global"],
             "safe_mode": True,
-            "mail_mode": "live",
+            "execution_mode": "live",
+            "live_permission": "full_access",
         },
     )
     live_payload = await live_response.get_json()
     assert live_response.status_code == 200
-    assert live_payload["diagnostics"]["mail_mode"] == "live"
+    assert live_payload["diagnostics"]["execution_mode"] == "live"
+    assert live_payload["diagnostics"]["live_permission"] == "full_access"
     assert any(
-        step["label"] == "Mail mode" and "configured provider" in step["summary"]
+        step["label"] == "Integration execution" and "Full access" in step["summary"]
         for step in live_payload["diagnostics"]["steps"]
     )
     assert captured["allowed_risk_levels"] == frozenset(
         {"read", "render", "write"}
     )
-    assert captured["allowed_write_source_prefixes"] == frozenset({"mail"})
+    assert captured["allowed_write_source_prefixes"] == frozenset(
+        {"mail", "external_api", "messaging", "documents", "mcp"}
+    )
     assert captured["max_approved_write_calls"] is None
-    assert captured["runtime_metadata"]["playground_mail_mode"] == "live"
+    assert captured["runtime_metadata"]["playground_execution_mode"] == "live"
+    assert captured["runtime_metadata"]["playground_live_permission"] == "full_access"
+
+    ask_without_confirmation = await client.post(
+        "/teams/team-1/agents/draft-1/playground",
+        json={
+            "messages": [{"role": "user", "content": "send a message"}],
+            "selected_scopes": ["global"],
+            "safe_mode": True,
+            "execution_mode": "live",
+            "live_permission": "ask",
+        },
+    )
+    assert ask_without_confirmation.status_code == 409
+
+    ask_response = await client.post(
+        "/teams/team-1/agents/draft-1/playground",
+        json={
+            "messages": [{"role": "user", "content": "send a message"}],
+            "selected_scopes": ["global"],
+            "safe_mode": True,
+            "execution_mode": "live",
+            "live_permission": "ask",
+            "approval_confirmation": "ALLOW THIS LIVE RUN",
+        },
+    )
+    assert ask_response.status_code == 200
+    assert captured["max_approved_write_calls"] == 1
+    assert captured["runtime_metadata"]["playground_live_permission"] == "ask"
 
     mail_failure_response = await client.post(
         "/teams/team-1/agents/draft-1/playground",
@@ -643,24 +738,41 @@ async def test_playground_runs_team_draft_with_server_safe_tool_policy(client, m
             "messages": [{"role": "user", "content": "mail policy failure"}],
             "selected_scopes": ["global"],
             "safe_mode": True,
-            "mail_mode": "live",
+            "execution_mode": "live",
+            "live_permission": "full_access",
         },
     )
     mail_failure_payload = await mail_failure_response.get_json()
     assert mail_failure_response.status_code == 200
-    assert mail_failure_payload["answer"].startswith("Email was not sent.")
+    assert mail_failure_payload["answer"].startswith(
+        "One or more write actions were not completed."
+    )
     assert "customer@example.com" not in json.dumps(mail_failure_payload)
     assert any(
-        step["label"] == "Mail Send failed" and step["status"] == "error"
+        step["label"] == "Write action failed" and step["status"] == "error"
         for step in mail_failure_payload["diagnostics"]["steps"]
     )
+
+    simulated_response = await client.post(
+        "/teams/team-1/agents/draft-1/playground",
+        json={
+            "messages": [{"role": "user", "content": "mail simulated"}],
+            "selected_scopes": ["global"],
+            "safe_mode": True,
+            "execution_mode": "test",
+        },
+    )
+    simulated_payload = await simulated_response.get_json()
+    assert simulated_response.status_code == 200
+    assert simulated_payload["answer"].startswith("Test simulation completed.")
+    assert "Email was sent" not in simulated_payload["answer"]
 
     invalid_mode_response = await client.post(
         "/teams/team-1/agents/draft-1/playground",
         json={
             "messages": [{"role": "user", "content": "send mail"}],
             "safe_mode": True,
-            "mail_mode": "unrestricted",
+            "execution_mode": "unrestricted",
         },
     )
     assert invalid_mode_response.status_code == 400

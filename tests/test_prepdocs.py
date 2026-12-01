@@ -7,8 +7,10 @@ import tenacity
 from httpx import Request, Response
 from openai.types.create_embedding_response import Usage
 
+import prepdocslib.embeddings as embeddings_module
 from prepdocslib.embeddings import (
     AzureOpenAIEmbeddingService,
+    EmbeddingServiceUnavailableError,
     OpenAIEmbeddingService,
 )
 
@@ -216,3 +218,71 @@ async def test_compute_embedding_autherror(monkeypatch, capsys):
         )
         monkeypatch.setattr(embeddings, "create_client", create_auth_error_limit_client)
         await embeddings.create_embeddings(texts=["foo"])
+
+
+@pytest.mark.asyncio
+async def test_compute_embedding_retries_transient_service_failure(monkeypatch):
+    response = openai.types.CreateEmbeddingResponse(
+        object="list",
+        data=[openai.types.Embedding(embedding=[0.1, 0.2], index=0, object="embedding")],
+        model="bge-m3",
+        usage=Usage(prompt_tokens=1, total_tokens=1),
+    )
+
+    class TransientClient:
+        def __init__(self):
+            self.calls = 0
+
+        async def create(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls < 3:
+                raise openai.InternalServerError(
+                    message="ModelInstance cache is not synchronized",
+                    response=fake_response(503),
+                    body=None,
+                )
+            return response
+
+    transient = TransientClient()
+
+    async def create_client(*_args, **_kwargs):
+        return MockClient(embeddings_client=transient)
+
+    monkeypatch.setattr(embeddings_module, "wait_exponential", lambda **_kwargs: lambda _state: 0)
+    embeddings = OpenAIEmbeddingService(
+        open_ai_model_name="bge-m3",
+        open_ai_dimensions=2,
+        credential="test",
+        disable_batch=True,
+    )
+    monkeypatch.setattr(embeddings, "create_client", create_client)
+
+    assert await embeddings.create_embeddings(["health"]) == [[0.1, 0.2]]
+    assert transient.calls == 3
+
+
+@pytest.mark.asyncio
+async def test_compute_embedding_returns_safe_error_after_transient_retries(monkeypatch):
+    class FailingClient:
+        async def create(self, *args, **kwargs):
+            raise openai.InternalServerError(
+                message="provider-private-detail",
+                response=fake_response(503),
+                body=None,
+            )
+
+    async def create_client(*_args, **_kwargs):
+        return MockClient(embeddings_client=FailingClient())
+
+    monkeypatch.setattr(embeddings_module, "wait_exponential", lambda **_kwargs: lambda _state: 0)
+    embeddings = OpenAIEmbeddingService(
+        open_ai_model_name="bge-m3",
+        open_ai_dimensions=2,
+        credential="test",
+        disable_batch=True,
+    )
+    monkeypatch.setattr(embeddings, "create_client", create_client)
+
+    with pytest.raises(EmbeddingServiceUnavailableError, match="temporarily unavailable") as caught:
+        await embeddings.create_embeddings(["health"])
+    assert "provider-private-detail" not in str(caught.value)

@@ -46,6 +46,13 @@ LLM_VENDORS = (
         send_n=False,
     ),
     LLMVendor(
+        "gpustack",
+        "GPUStack (Private AI)",
+        ModelProvider.OPENAI_COMPATIBLE,
+        "http://gpustack:80/v1",
+        send_n=False,
+    ),
+    LLMVendor(
         "groq",
         "Groq",
         ModelProvider.OPENAI_COMPATIBLE,
@@ -200,6 +207,7 @@ def infer_llm_vendor(document: dict[str, Any]) -> LLMVendor:
         ("google_gemini", ("gemini", "generativelanguage.googleapis.com")),
         ("anthropic_claude", ("anthropic", "claude", "api.anthropic.com")),
         ("ollama", ("ollama", ":11434")),
+        ("gpustack", ("gpustack", ":18080")),
         ("groq", ("groq", "api.groq.com")),
         ("openrouter", ("openrouter",)),
         ("mistral", ("mistral",)),

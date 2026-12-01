@@ -18,6 +18,7 @@ import {
     AIGatewaySettings,
     AIGatewaySettingsPayload,
     PrivateLLMInventory,
+    PrivateLLMReadiness,
     PrivateLLMDeployPayload,
     PrivateLLMModel,
     PrivateLLMModelAction,
@@ -41,12 +42,21 @@ import {
     IntegrationConnectionSummary,
     SystemHealthSnapshot,
     LicenseStatusResponse,
+    NamedUserSeatsResponse,
     AgentAuditEvent,
     AgentCatalogItem,
+    AgentCatalogUpgradePlan,
     Agent,
     AgentPlaygroundResponse,
     UsagePriceProfile,
     UsagePriceProfilePayload,
+    UsageAutomationConfig,
+    UsageAutomationHistory,
+    UsageAutomationPolicy,
+    UsageAutomationPolicyPayload,
+    ChargebackResponse,
+    ChargebackSettings,
+    ChargebackFxRate,
     User,
     RegisterUserPayload,
     Prompt,
@@ -55,6 +65,7 @@ import {
     IngestionJob,
     ChatAttachmentInput,
     ChatDocumentAttachment,
+    PreparedAudioInput,
     EffectiveAccessResponse,
     AuthenticationSettings,
     OIDCProvider,
@@ -69,7 +80,8 @@ import {
     ChatHistoryRetentionSettingsResponse,
     AgentInvocationKeyOptions,
     AgentInvocationKeyCreatePayload,
-    AgentInvocationKeyCreatedResponse
+    AgentInvocationKeyCreatedResponse,
+    EvidenceMatrixJob
 } from "./models";
 import type { KnowledgeMetadataProfile } from "./models";
 import { useLogin, getToken, isUsingAppServicesLogin } from "../authConfig";
@@ -86,6 +98,61 @@ export async function getHeaders(idToken: string | undefined): Promise<Record<st
     }
 
     return {};
+}
+
+export async function exportEvidenceMatrixXlsxApi(
+    rows: Record<string, string>[],
+    idToken: string | undefined
+): Promise<Blob> {
+    const response = await fetch("/evidence-matrix/export.xlsx", {
+        method: "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ rows })
+    });
+    if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || "Unable to export Evidence Matrix");
+    }
+    return response.blob();
+}
+
+async function evidenceMatrixJobResponse(response: Response): Promise<EvidenceMatrixJob> {
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || `Evidence Matrix job failed (${response.status})`);
+    return payload.job as EvidenceMatrixJob;
+}
+
+export async function runEvidenceMatrixJobApi(
+    mode: "ask" | "chat",
+    request: ChatAppRequest,
+    idToken: string | undefined,
+    onProgress?: (job: EvidenceMatrixJob) => void
+): Promise<ChatAppResponse> {
+    const headers = { ...(await getHeaders(idToken)), "Content-Type": "application/json" };
+    let job = await evidenceMatrixJobResponse(
+        await fetch("/evidence-matrix/jobs", {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ mode, request })
+        })
+    );
+    onProgress?.(job);
+    const deadline = Date.now() + 15 * 60 * 1000;
+    while (job.status === "queued" || job.status === "running") {
+        if (Date.now() >= deadline) throw new Error("Evidence Matrix evaluation is still running. Try again shortly.");
+        await new Promise(resolve => window.setTimeout(resolve, 1000));
+        job = await evidenceMatrixJobResponse(
+            await fetch(`/evidence-matrix/jobs/${encodeURIComponent(job.id)}`, {
+                headers: await getHeaders(idToken),
+                cache: "no-store"
+            })
+        );
+        onProgress?.(job);
+    }
+    if (job.status === "failed" || !job.result) {
+        throw new Error(job.error?.message || "Evidence Matrix evaluation failed");
+    }
+    return job.result;
 }
 
 export async function getAuthenticationSettings(idToken: string): Promise<AuthenticationSettings> {
@@ -538,6 +605,14 @@ export async function updatePrivateLLMSettingsApi(payload: PrivateLLMSettingsPay
 
 export async function getPrivateLLMInventoryApi(idToken: string): Promise<PrivateLLMInventory> {
     const response = await fetch("/admin/private-llm/inventory", { headers: await getHeaders(idToken) });
+    return parseProviderAdminResponse(response);
+}
+
+export async function runPrivateLLMReadinessApi(idToken: string): Promise<PrivateLLMReadiness> {
+    const response = await fetch("/admin/private-llm/readiness", {
+        method: "POST",
+        headers: await getHeaders(idToken)
+    });
     return parseProviderAdminResponse(response);
 }
 
@@ -1370,6 +1445,7 @@ export type UsageAnalyticsParams = {
     model?: string;
     profile_id?: string;
     route_type?: string;
+    agent_mode?: string;
     file_type?: string;
     document_scope?: string;
     from?: string;
@@ -1403,6 +1479,20 @@ export async function exportUsageAnalyticsCsvApi(idToken: string, params: UsageA
     if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
         throw new Error(payload.error || `Exporting usage CSV failed (${response.status})`);
+    }
+    return response.blob();
+}
+
+export async function exportUsageAnalyticsXlsxApi(idToken: string, params: UsageAnalyticsParams): Promise<Blob> {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => { if (value) query.set(key, value); });
+    const response = await fetch(`/usage-analytics/export.xlsx?${query.toString()}`, {
+        method: "GET",
+        headers: await getHeaders(idToken)
+    });
+    if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.error || `Exporting usage workbook failed (${response.status})`);
     }
     return response.blob();
 }
@@ -1446,6 +1536,129 @@ export async function retireUsagePriceProfileApi(profileId: string, idToken: str
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || "Retiring usage price failed");
+}
+
+export async function getUsageChargebackApi(idToken: string, month?: string): Promise<ChargebackResponse> {
+    const query = month ? `?month=${encodeURIComponent(month)}` : "";
+    const response = await fetch(`/usage-chargeback${query}`, { headers: await getHeaders(idToken) });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || "Loading chargeback failed");
+    return payload;
+}
+
+export async function updateUsageChargebackSettingsApi(
+    payload: Omit<ChargebackSettings, "_id" | "version" | "updated_at">,
+    idToken: string
+): Promise<ChargebackSettings> {
+    const response = await fetch("/usage-chargeback/settings", {
+        method: "PUT",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Saving chargeback settings failed");
+    return data.settings;
+}
+
+export async function createUsageChargebackFxRateApi(
+    payload: { rate: number; effective_from: string; effective_to?: string | null; source_reference: string },
+    idToken: string
+): Promise<ChargebackFxRate> {
+    const response = await fetch("/usage-chargeback/fx-rates", {
+        method: "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Creating FX rate failed");
+    return data.fx_rate;
+}
+
+export async function retireUsageChargebackFxRateApi(rateId: string, idToken: string): Promise<void> {
+    const response = await fetch(`/usage-chargeback/fx-rates/${encodeURIComponent(rateId)}/retire`, {
+        method: "POST", headers: await getHeaders(idToken)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Retiring FX rate failed");
+}
+
+export async function closeUsageChargebackPeriodApi(month: string, confirmation: string, idToken: string): Promise<void> {
+    const response = await fetch("/usage-chargeback/periods/close", {
+        method: "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ month, confirmation })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Closing chargeback period failed");
+}
+
+export async function voidUsageChargebackPeriodApi(
+    periodId: string, reason: string, confirmation: string, idToken: string
+): Promise<void> {
+    const response = await fetch(`/usage-chargeback/periods/${encodeURIComponent(periodId)}/void`, {
+        method: "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ reason, confirmation })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Voiding chargeback period failed");
+}
+
+export async function exportUsageChargebackPeriodApi(periodId: string, idToken: string): Promise<Blob> {
+    const response = await fetch(`/usage-chargeback/periods/${encodeURIComponent(periodId)}/export.xlsx`, {
+        headers: await getHeaders(idToken)
+    });
+    if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || "Exporting chargeback failed");
+    }
+    return response.blob();
+}
+
+export async function getUsageAutomationConfigApi(idToken: string): Promise<UsageAutomationConfig> {
+    const response = await fetch("/usage-automation/config", { headers: await getHeaders(idToken) });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || "Loading report automation configuration failed");
+    return payload;
+}
+
+export async function getUsageAutomationApi(idToken: string): Promise<UsageAutomationHistory> {
+    const response = await fetch("/usage-automation/policies", { headers: await getHeaders(idToken) });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || "Loading report automation failed");
+    return payload;
+}
+
+export async function saveUsageAutomationPolicyApi(
+    payload: UsageAutomationPolicyPayload,
+    idToken: string,
+    policyId?: string
+): Promise<UsageAutomationPolicy> {
+    const response = await fetch(policyId ? `/usage-automation/policies/${encodeURIComponent(policyId)}` : "/usage-automation/policies", {
+        method: policyId ? "PUT" : "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Saving report automation failed");
+    return data.policy;
+}
+
+export async function deleteUsageAutomationPolicyApi(policyId: string, idToken: string): Promise<void> {
+    const response = await fetch(`/usage-automation/policies/${encodeURIComponent(policyId)}`, {
+        method: "DELETE", headers: await getHeaders(idToken)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Deleting report automation failed");
+}
+
+export async function runUsageAutomationPolicyApi(policyId: string, idToken: string): Promise<string> {
+    const response = await fetch(`/usage-automation/policies/${encodeURIComponent(policyId)}/run`, {
+        method: "POST", headers: await getHeaders(idToken)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || "Sending the report failed");
+    return data.message || "Report sent";
 }
 
 export async function updateUserApi(
@@ -1893,6 +2106,35 @@ export async function updateMyProfile(
     return data.user as User;
 }
 
+export async function getSystemBranding(): Promise<import("./models").SystemBrandingSettings> {
+    const response = await fetch("/ui/branding");
+    if (!response.ok) throw new Error("Unable to load system branding");
+    return response.json();
+}
+
+export async function uploadSystemLogo(file: File, idToken: string): Promise<import("./models").SystemBrandingSettings> {
+    const body = new FormData();
+    body.append("file", file);
+    const response = await fetch("/admin/ui/branding/logo", {
+        method: "PUT",
+        headers: await getHeaders(idToken),
+        body
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Unable to upload system logo");
+    return data;
+}
+
+export async function resetSystemLogo(idToken: string): Promise<import("./models").SystemBrandingSettings> {
+    const response = await fetch("/admin/ui/branding/logo", {
+        method: "DELETE",
+        headers: await getHeaders(idToken)
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Unable to reset system logo");
+    return data;
+}
+
 export async function changeMyLocalPassword(
     currentPassword: string,
     newPassword: string,
@@ -2267,14 +2509,17 @@ export async function runAgentPlaygroundApi(
     messages: Array<{ role: "user" | "assistant"; content: string }>,
     selectedScopes: string[],
     dataGroupIds: string[],
-    mailMode: "test" | "live",
+    executionMode: "test" | "live",
+    livePermission: "ask" | "full_access",
     idToken: string,
     attachmentOptions?: {
         conversationId: string;
         attachments?: ChatAttachmentInput[];
         documents?: ChatDocumentAttachment[];
+        audioAttachmentIds?: string[];
         evidenceMatrix?: boolean;
         attachmentEvidenceScope?: "knowledge_only" | "uploaded_only" | "both";
+        approvalConfirmation?: string;
     }
 ): Promise<AgentPlaygroundResponse> {
     const headers = await getHeaders(idToken);
@@ -2286,11 +2531,14 @@ export async function runAgentPlaygroundApi(
             messages,
             selected_scopes: selectedScopes,
             data_groups_id: dataGroupIds,
-            mail_mode: mailMode,
+            execution_mode: executionMode,
+            live_permission: livePermission,
+            approval_confirmation: attachmentOptions?.approvalConfirmation,
             safe_mode: true,
             conversation_id: attachmentOptions?.conversationId,
             attachments: attachmentOptions?.attachments ?? [],
             document_attachment_ids: (attachmentOptions?.documents ?? []).map(item => item.id),
+            audio_attachment_ids: attachmentOptions?.audioAttachmentIds ?? [],
             evidence_matrix: attachmentOptions?.evidenceMatrix ?? false,
             attachment_evidence_scope: attachmentOptions?.attachmentEvidenceScope
         })
@@ -2362,6 +2610,44 @@ export async function create_system_agent_catalog(
     return response.json();
 }
 
+export async function publish_system_agent_catalog_version(
+    catalogItemId: string,
+    payload: {
+        agent_name: string;
+        config: AgentConfig;
+        prompt: Prompt;
+        summary: string;
+        usage_instructions: string;
+        tags?: string[];
+        category: string;
+        visibility: "selected_teams" | "all_teams";
+        allowed_team_ids?: string[];
+    },
+    idToken: string
+): Promise<any> {
+    const headers = await getHeaders(idToken);
+    const response = await fetch(`/admin/agent-catalog/${encodeURIComponent(catalogItemId)}/versions`, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+    });
+    return catalogMutation(response, "publish System Catalog Agent version");
+}
+
+export async function archive_agent_catalog(
+    catalogItemId: string,
+    payload: { reason: string; confirmation: string },
+    idToken: string
+): Promise<any> {
+    const headers = await getHeaders(idToken);
+    const response = await fetch(`/admin/agent-catalog/${encodeURIComponent(catalogItemId)}`, {
+        method: "DELETE",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+    });
+    return catalogMutation(response, "archive Agent Catalog entry");
+}
+
 export async function install_agent_catalog(catalog_item_id: string, team_id: string, idToken: string): Promise<any> {
     const headers = await getHeaders(idToken);
     const response = await fetch(`/agent-catalog/${encodeURIComponent(catalog_item_id)}/install`, {
@@ -2371,6 +2657,58 @@ export async function install_agent_catalog(catalog_item_id: string, team_id: st
     });
     if (!response.ok) throw new Error(`install agent failed: ${response.statusText}`);
     return response.json();
+}
+
+async function catalogMutation(response: Response, fallback: string): Promise<any> {
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.error || `${fallback}: ${response.statusText}`);
+    return payload;
+}
+
+export async function get_agent_catalog_upgrade_plan(catalogItemId: string, teamId: string, idToken: string): Promise<AgentCatalogUpgradePlan> {
+    const headers = await getHeaders(idToken);
+    const response = await fetch(`/agent-catalog/${encodeURIComponent(catalogItemId)}/upgrade-plan?team_id=${encodeURIComponent(teamId)}`, { headers });
+    return catalogMutation(response, "load Agent Catalog upgrade plan") as Promise<AgentCatalogUpgradePlan>;
+}
+
+export async function prepare_agent_catalog_upgrade(
+    catalogItemId: string, payload: { team_id: string; target_version: number; conflict_resolution: "preserve_team" | "use_catalog" }, idToken: string
+) {
+    const headers = await getHeaders(idToken);
+    const response = await fetch(`/agent-catalog/${encodeURIComponent(catalogItemId)}/upgrades`, {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(payload)
+    });
+    return catalogMutation(response, "prepare Agent Catalog upgrade");
+}
+
+export async function approve_agent_catalog_upgrade(
+    catalogItemId: string, requestId: string, payload: { team_id: string; confirmation: string; reason: string }, idToken: string
+) {
+    const headers = await getHeaders(idToken);
+    const response = await fetch(`/agent-catalog/${encodeURIComponent(catalogItemId)}/upgrades/${encodeURIComponent(requestId)}/approve`, {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(payload)
+    });
+    return catalogMutation(response, "approve Agent Catalog upgrade");
+}
+
+export async function reject_agent_catalog_upgrade(
+    catalogItemId: string, requestId: string, payload: { team_id: string; confirmation: string; reason: string }, idToken: string
+) {
+    const headers = await getHeaders(idToken);
+    const response = await fetch(`/agent-catalog/${encodeURIComponent(catalogItemId)}/upgrades/${encodeURIComponent(requestId)}/reject`, {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(payload)
+    });
+    return catalogMutation(response, "reject Agent Catalog upgrade");
+}
+
+export async function rollback_agent_catalog_upgrade(
+    catalogItemId: string, requestId: string, payload: { team_id: string; confirmation: string; reason: string }, idToken: string
+) {
+    const headers = await getHeaders(idToken);
+    const response = await fetch(`/agent-catalog/${encodeURIComponent(catalogItemId)}/upgrades/${encodeURIComponent(requestId)}/rollback`, {
+        method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(payload)
+    });
+    return catalogMutation(response, "rollback Agent Catalog upgrade");
 }
 
 export async function update_agent_catalog(
@@ -2384,8 +2722,7 @@ export async function update_agent_catalog(
         headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify(payload)
     });
-    if (!response.ok) throw new Error(`update agent catalog failed: ${response.statusText}`);
-    return response.json();
+    return catalogMutation(response, "update Agent Catalog entry");
 }
 
 
@@ -2763,6 +3100,24 @@ export async function getLicenseStatusApi(idToken: string): Promise<LicenseStatu
     return readLicenseResponse(response, "Unable to load license status");
 }
 
+export async function getNamedUserSeatsApi(idToken: string): Promise<NamedUserSeatsResponse> {
+    const response = await fetch("/admin/license/seats", { headers: await getHeaders(idToken) });
+    return readJsonResponse<NamedUserSeatsResponse>(response, "Unable to load Named User seats");
+}
+
+export async function updateNamedUserSeatApi(
+    userId: string,
+    action: "assign" | "revoke" | "transfer_bootstrap_exemption",
+    idToken: string
+): Promise<NamedUserSeatsResponse> {
+    const response = await fetch(`/admin/license/seats/${encodeURIComponent(userId)}`, {
+        method: "PUT",
+        headers: await getHeaders(idToken),
+        body: JSON.stringify({ action })
+    });
+    return readJsonResponse<NamedUserSeatsResponse>(response, "Unable to update Named User seat");
+}
+
 export async function startLicenseTrialApi(idToken: string): Promise<LicenseStatusResponse> {
     const response = await fetch("/admin/license/trial", {
         method: "POST",
@@ -3032,8 +3387,10 @@ export async function test_db_connection(
     return { ok: dataResponse.ok === true, message: dataResponse.message || "Connection succeeded" };
 }
 
-export async function get_mail_configs(team_id: string, idToken: string): Promise<MailEmailConfig[]> {
-    const response = await fetch(`/mail_configs?team_id=${team_id}`, {
+export async function get_mail_configs(team_id: string, idToken: string, scope?: "catalog" | "system" | "team"): Promise<MailEmailConfig[]> {
+    const query = new URLSearchParams({ team_id });
+    if (scope) query.set("scope", scope);
+    const response = await fetch(`/mail_configs?${query.toString()}`, {
         method: "GET",
         headers: await getHeaders(idToken)
     });
@@ -3399,7 +3756,7 @@ export const get_audio_routing = (token: string) => audioRequest("/audio/routing
 export const save_audio_routing = (mode: string, token: string) => audioRequest("/audio/routing/save", token, { mode });
 export const save_audio_profile = (payload: unknown, token: string) => audioRequest("/audio/profiles/save", token, payload);
 export const delete_audio_profile = (profile_id: string, token: string) => audioRequest("/audio/profiles/delete", token, { profile_id });
-export async function test_audio_profile(file: File, profileId: string, idToken: string): Promise<{ message: string; model: string; latency_ms: number; text: string }> {
+export async function test_audio_profile(file: File, profileId: string, idToken: string): Promise<{ message: string; model: string; latency_ms: number; measured_seconds: number; billed_seconds: number; duration_source: string; text: string }> {
     const form = new FormData();
     form.append("file", file);
     form.append("profile_id", profileId);
@@ -3408,15 +3765,56 @@ export async function test_audio_profile(file: File, profileId: string, idToken:
     if (!response.ok) throw new Error(result.error || "Audio Profile test failed");
     return result;
 }
-export async function transcribeAudioApi(file: File, profileId: string, idToken: string, agentId?: string): Promise<{ text: string }> {
+export async function transcribeAudioApi(
+    file: File,
+    profileId: string,
+    idToken: string,
+    agentId: string | undefined,
+    conversationId?: string,
+    scope: "chat" | "playground" = "chat"
+): Promise<{ text?: string; attachment?: PreparedAudioInput }> {
     const form = new FormData();
     form.append("file", file);
     form.append("profile_id", profileId);
     if (agentId) form.append("agent_id", agentId);
+    if (conversationId) {
+        form.append("conversation_id", conversationId);
+        form.append("scope", scope);
+    }
     const response = await fetch("/audio/transcriptions", { method: "POST", headers: await getHeaders(idToken), body: form });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "Audio transcription failed");
     return result;
+}
+export async function listAudioAttachmentsApi(conversationId: string, idToken: string): Promise<PreparedAudioInput[]> {
+    const response = await fetch(`/audio/attachments?conversation_id=${encodeURIComponent(conversationId)}`, {
+        headers: await getHeaders(idToken)
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "Unable to load conversation audio");
+    return result.attachments ?? [];
+}
+export async function deleteAudioAttachmentApi(attachmentId: string, conversationId: string, idToken: string): Promise<void> {
+    const response = await fetch(`/audio/attachments/${encodeURIComponent(attachmentId)}`, {
+        method: "DELETE",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: conversationId })
+    });
+    if (!response.ok && response.status !== 404) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || "Unable to remove conversation audio");
+    }
+}
+export async function deleteConversationAudioApi(conversationId: string, idToken: string): Promise<void> {
+    const response = await fetch("/audio/attachments", {
+        method: "DELETE",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: conversationId })
+    });
+    if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.error || "Unable to clear conversation audio");
+    }
 }
 export async function synthesizeAudioApi(text: string, profileId: string, idToken: string, agentId?: string): Promise<Blob> {
     const response = await fetch("/audio/speech", {

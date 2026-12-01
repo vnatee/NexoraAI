@@ -1,4 +1,6 @@
 import copy
+import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 
@@ -161,7 +163,10 @@ def publish_agent_revision(revision: dict, active_agent: dict) -> dict:
     lock_filter = {
         "_id": active_id,
         "delete_at": None,
-        "lifecycle_status": "active",
+        # Records created before lifecycle support have no status field and are
+        # treated as active everywhere else by is_active_agent(). Keep the
+        # compare-and-set lock consistent with that compatibility contract.
+        "lifecycle_status": {"$in": ["active", None]},
         "update_at": base_updated_at,
         "publish_lock": {"$exists": False},
     }
@@ -231,6 +236,74 @@ def publish_agent_revision(revision: dict, active_agent: dict) -> dict:
         "config": revision.get("config") or {},
         "update_at": now,
     }
+
+
+def snapshot_agent_release(agent: dict) -> dict:
+    """Capture an internal rollback point without copying integration credentials."""
+    agent_id = str(agent.get("_id") or "")
+    return {
+        "agent": {
+            "agent_name": str(agent.get("agent_name") or ""),
+            "prompt": copy.deepcopy(agent.get("prompt") or {}),
+            "config": copy.deepcopy(agent.get("config") or {}),
+        },
+        "bindings": {
+            collection_name: [
+                copy.deepcopy(document)
+                for document in db[collection_name].find(
+                    {"agent_id": agent_id, "delete_at": None}
+                )
+            ]
+            for collection_name in AGENT_BINDING_COLLECTIONS
+        },
+    }
+
+
+def agent_revision_fingerprint(agent: dict) -> str:
+    """Hash the reviewable draft and bindings so approval cannot apply unseen edits."""
+    agent_id = str(agent.get("_id") or "")
+    payload = {
+        "agent_name": str(agent.get("agent_name") or ""),
+        "prompt": agent.get("prompt") or {},
+        "config": agent.get("config") or {},
+        "bindings": {
+            collection_name: list(
+                db[collection_name].find({"agent_id": agent_id, "delete_at": None})
+            )
+            for collection_name in AGENT_BINDING_COLLECTIONS
+        },
+    }
+    encoded = json.dumps(payload, default=str, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def replace_revision_bindings(
+    revision_id: str, bindings: dict[str, list[dict]]
+) -> None:
+    """Replace draft bindings from a trusted rollback archive using fresh IDs."""
+    snapshots: dict[str, list[dict]] = {}
+    try:
+        for collection_name in AGENT_BINDING_COLLECTIONS:
+            collection = db[collection_name]
+            snapshots[collection_name] = list(
+                collection.find({"agent_id": revision_id})
+            )
+            collection.delete_many({"agent_id": revision_id})
+            replacements = []
+            for source in bindings.get(collection_name) or []:
+                document = copy.deepcopy(source)
+                document["_id"] = str(uuid.uuid4())
+                document["agent_id"] = revision_id
+                replacements.append(document)
+            if replacements:
+                collection.insert_many(replacements)
+    except Exception:
+        for collection_name, documents in snapshots.items():
+            collection = db[collection_name]
+            collection.delete_many({"agent_id": revision_id})
+            if documents:
+                collection.insert_many(documents)
+        raise
 
 def delete_agent_by_id(agent_id: str):
     result = agents_collection.delete_one({"_id": agent_id})

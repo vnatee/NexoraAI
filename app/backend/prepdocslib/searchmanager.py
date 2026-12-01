@@ -81,7 +81,7 @@ def business_metadata_document(split_page: SplitPage) -> dict[str, object]:
     if metadata.get("business_metadata_text"):
         fields["businessMetadataText"] = str(metadata["business_metadata_text"])
     business_metadata = metadata.get("business_metadata")
-    if isinstance(business_metadata, dict):
+    if isinstance(business_metadata, dict) and business_metadata:
         fields["businessMetadata"] = [
             f"{key}={str(value).lower() if isinstance(value, bool) else value}"
             for key, value in sorted(business_metadata.items())

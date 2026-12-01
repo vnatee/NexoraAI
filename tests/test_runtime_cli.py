@@ -130,13 +130,15 @@ def test_private_enterprise_safe_app_deploy_does_not_build_gpustack(monkeypatch)
     )
 
     assert commands[0][-3:] == ["stop", "ollama", "ollama-models"]
-    assert commands[1][-3:] == ["stop", "gpustack", "docling"]
-    assert commands[2][-2:] == ["app", "line-bridge"]
-    assert "--build" in commands[2]
-    assert commands[3][-2:] == ["gpustack", "docling"]
-    assert "--no-build" in commands[3]
-    assert commands[4][-1] == "tls-gateway"
+    assert commands[1][-2:] == ["stop", "docling"]
+    assert commands[2][-3:] == ["stop", "app", "line-bridge"]
+    assert commands[3][-2:] == ["build", "app"]
+    assert commands[4][-2:] == ["app", "line-bridge"]
     assert "--no-build" in commands[4]
+    assert commands[5][-1:] == ["docling"]
+    assert "--no-build" in commands[5]
+    assert commands[6][-1] == "tls-gateway"
+    assert "--no-build" in commands[6]
 
 
 def test_deploy_rolls_back_previous_app_image_after_failed_health_check(monkeypatch):
@@ -144,7 +146,7 @@ def test_deploy_rolls_back_previous_app_image_after_failed_health_check(monkeypa
 
     def fake_run(command, *, dry_run):
         assert dry_run is False
-        if "--build" in command:
+        if "build" in command:
             raise subprocess.CalledProcessError(1, command)
 
     def fake_best_effort(command, *, env=None):
@@ -154,6 +156,7 @@ def test_deploy_rolls_back_previous_app_image_after_failed_health_check(monkeypa
     monkeypatch.setattr(nexora_runtime, "run", fake_run)
     monkeypatch.setattr(nexora_runtime, "_run_best_effort", fake_best_effort)
     monkeypatch.setattr(nexora_runtime, "_current_app_image", lambda *_args: "sha256:previous")
+    monkeypatch.setattr(nexora_runtime, "_service_runtime_state", lambda *_args: ("gpu", "started", "0"))
     monkeypatch.setattr(nexora_runtime, "check_host_capacity", lambda *_args, **_kwargs: None)
 
     with pytest.raises(subprocess.CalledProcessError):
@@ -165,7 +168,7 @@ def test_deploy_rolls_back_previous_app_image_after_failed_health_check(monkeypa
         )
 
     assert any(env.get("NEXORA_APP_IMAGE") == "sha256:previous" for _command, env in rollback)
-    assert any(command[-2:] == ["gpustack", "docling"] for command, _env in rollback)
+    assert any(command[-1:] == ["docling"] for command, _env in rollback)
 
 
 def test_host_preflight_blocks_known_mongo_kernel_and_low_capacity():
@@ -175,10 +178,42 @@ def test_host_preflight_blocks_known_mongo_kernel_and_low_capacity():
         total_memory=8 * 1024**3,
         available_memory=1024**3,
         swap_total=0,
+        swap_free=0,
         disk_available=3 * 1024**3,
     )
 
     assert any("mongo:8.0" in error for error in errors)
     assert any("Docker storage" in error for error in errors)
     assert any("stop memory-heavy" in error for error in errors)
-    assert any("No swap" in warning for warning in warnings)
+    assert any("requires swap" in error for error in errors)
+    assert not any("No swap" in warning for warning in warnings)
+
+
+def test_host_preflight_uses_free_swap_instead_of_installed_swap():
+    errors, _warnings = nexora_runtime.assess_host_capacity(
+        mode="private-enterprise",
+        kernel_release="6.17.0-1022-azure",
+        total_memory=16 * 1024**3,
+        available_memory=2 * 1024**3,
+        swap_total=4 * 1024**3,
+        swap_free=0,
+        disk_available=20 * 1024**3,
+    )
+
+    assert any("free swap" in error for error in errors)
+
+
+def test_preflight_command_fails_when_host_capacity_is_unsafe(monkeypatch):
+    monkeypatch.setattr(
+        nexora_runtime,
+        "parse_config",
+        lambda _path: {"MODE": "private-enterprise"},
+    )
+    monkeypatch.setattr(nexora_runtime, "run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        nexora_runtime,
+        "check_host_capacity",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("unsafe capacity")),
+    )
+
+    assert nexora_runtime.main(["preflight"]) == 2

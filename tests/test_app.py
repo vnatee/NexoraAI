@@ -332,9 +332,8 @@ async def test_chat_stream_request_must_be_json(client):
 async def test_chat_stream_keeps_app_context_while_generator_runs(client, monkeypatch):
     from quart import current_app
 
-    monkeypatch.setattr(app, "_use_langgraph_runtime", lambda agent_id: True)
+    monkeypatch.setattr(app, "_use_agentic_mode", lambda agent_id: True)
     monkeypatch.setattr(app, "get_agent_by_id", lambda agent_id: {"config": {}})
-    monkeypatch.setattr(app, "get_enabled_chart_bindings_by_agent_id", lambda agent_id: [])
 
     async def contextual_stream(**kwargs):
         # The response body is consumed after the route has returned. This access
@@ -711,8 +710,9 @@ async def test_chat_prompt_template_concat(client, snapshot):
     )
     assert response.status_code == 200
     result = await response.get_json()
-    assert result["context"]["thoughts"][3]["description"][0]["content"].startswith("Assistant helps")
-    assert result["context"]["thoughts"][3]["description"][0]["content"].endswith("Meow like a cat.")
+    prompt = result["context"]["thoughts"][3]["description"][0]["content"]
+    assert prompt.startswith("You are an intelligent assistant")
+    assert prompt.endswith("Meow like a cat.")
     snapshot.assert_match(json.dumps(result, indent=4), "result.json")
 
 

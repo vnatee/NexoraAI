@@ -10,6 +10,10 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pymongo.errors import DuplicateKeyError
 
+from core.license_entitlements import (
+    effective_feature_access,
+    serialize_feature_catalog,
+)
 from core.licensing import (
     EntitlementClaims,
     LicenseEvaluation,
@@ -19,6 +23,10 @@ from core.licensing import (
     verify_license_key,
 )
 from core.provider_secrets import decrypt_secret, encrypt_secret
+from mongo_table_connecters.license_seats import (
+    named_seat_summary,
+    reconcile_active_users,
+)
 from mongo_table_connecters.mongo_connector import get_database
 
 SETTINGS_ID = "licensing"
@@ -112,6 +120,8 @@ def import_license(
     ciphertext = encrypt_secret(license_key)
     if not ciphertext:
         raise RuntimeError("Unable to protect license key")
+    user_capacity = claims.capacities.get("users")
+    seat_summary = reconcile_active_users(user_capacity, actor_id=actor_id)
     collection.update_one(
         {"_id": SETTINGS_ID},
         {
@@ -138,7 +148,9 @@ def import_license(
         instant=instant,
         license_id=claims.license_id,
     )
-    return _serialize_license(evaluation, installation_id=installation_id)
+    result = _serialize_license(evaluation, installation_id=installation_id)
+    result["named_users"] = seat_summary
+    return result
 
 
 def get_license_status(
@@ -187,7 +199,16 @@ def _serialize_license(evaluation: LicenseEvaluation, *, installation_id: str) -
         installation_id=installation_id,
         trial_available=False,
     )
+    # A verified commercial license is authoritative. Unlicensed and Trial
+    # installations remain non-blocking for development/evaluation, but this
+    # path enforces Named User capacity and canonical feature entitlements.
+    result["audit_mode"] = False
     result["license"] = _serialize_claims(claims)
+    result["feature_access"] = effective_feature_access(
+        source="license", status=evaluation.state, claimed_features=claims.features
+    )
+    result["feature_catalog"] = serialize_feature_catalog()
+    result["named_users"] = named_seat_summary(claims.capacities.get("users"))
     return result
 
 
@@ -202,6 +223,9 @@ def _serialize_trial(document: dict[str, Any], *, installation_id: str, now: dat
         "installation_id": installation_id,
         "audit_mode": True,
         "trial_available": False,
+        "feature_access": effective_feature_access(source="trial", status=state),
+        "feature_catalog": serialize_feature_catalog(),
+        "named_users": {"capacity": None, "assigned": 0, "available": None, "bootstrap_exempt_user_id": None},
         "trial": {
             "started_at": started_at.isoformat(),
             "expires_at": expires_at.isoformat(),
@@ -225,6 +249,9 @@ def _serialize_evaluation(
         "audit_mode": True,
         "trial_available": trial_available,
         "evaluated_at": evaluation.evaluated_at.isoformat(),
+        "feature_access": effective_feature_access(source=source, status=evaluation.state),
+        "feature_catalog": serialize_feature_catalog(),
+        "named_users": {"capacity": None, "assigned": 0, "available": None, "bootstrap_exempt_user_id": None},
     }
 
 

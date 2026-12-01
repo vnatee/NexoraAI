@@ -48,6 +48,8 @@ interface AudioProfile {
     transcription_path: string;
     speech_path: string;
     transcription_model: string;
+    max_transcription_seconds?: number;
+    transcription_timeout_seconds?: number;
     speech_model: string;
     voice: string;
     supports_input: boolean;
@@ -116,6 +118,7 @@ export function AudioProfilesPage() {
                     <Chip size="small" variant="outlined" label={profile.route_type === "enterprise_gateway" ? `Gateway · ${profile.gateway_adapter === "mulesoft" ? "MuleSoft" : profile.gateway_adapter === "litellm" ? "LiteLLM" : "Generic"}` : "Direct"} />
                     {profile.api_style === "azure_deployment" && <Chip size="small" variant="outlined" label="Azure deployment API" />}
                     {profile.supports_input && <Chip size="small" variant="outlined" label="Speech to text" />}
+                    {profile.supports_input && <Chip size="small" variant="outlined" label={`Max ${profile.max_transcription_seconds ?? 600}s`} />}
                     {profile.supports_output && <Chip size="small" variant="outlined" label="Text to speech" />}
                     {profile.has_api_key && <Chip size="small" variant="outlined" label="Key stored" />}
                     {profile.is_default && <Chip size="small" color="primary" label="Default" />}
@@ -155,7 +158,7 @@ export function AudioProfilesPage() {
     </Box>;
 }
 
-type AudioTestResult = { message: string; model: string; latency_ms: number; text: string };
+type AudioTestResult = { message: string; model: string; latency_ms: number; measured_seconds: number; billed_seconds: number; duration_source: string; text: string };
 
 function AudioProfileTestDialog({ open, profile, onClose, onTest }: {
     open: boolean;
@@ -207,7 +210,7 @@ function AudioProfileTestDialog({ open, profile, onClose, onTest }: {
                 {status === "testing" && <Alert severity="info" icon={<CircularProgress size={20} />}>Transcribing audio…</Alert>}
                 {status === "error" && <Alert severity="error">{error}</Alert>}
                 {status === "success" && result && <>
-                    <Alert severity="success">{result.message} · {result.model} · {result.latency_ms} ms</Alert>
+                    <Alert severity="success">{result.message} · {result.model} · {result.measured_seconds.toFixed(2)} seconds measured · {result.billed_seconds.toFixed(2)} seconds billed · {result.latency_ms} ms</Alert>
                     <TextField label="Result text" value={result.text} multiline minRows={5} fullWidth InputProps={{ readOnly: true }} />
                 </>}
             </Stack>
@@ -239,6 +242,8 @@ function AudioProfileDialog({ open, value, onClose, onSave }: { open: boolean; v
             transcription_path: value?.transcription_path ?? "/audio/transcriptions",
             speech_path: value?.speech_path ?? "/audio/speech",
             transcription_model: value?.transcription_model ?? "",
+            max_transcription_seconds: value?.max_transcription_seconds?.toString() ?? "600",
+            transcription_timeout_seconds: value?.transcription_timeout_seconds?.toString() ?? "120",
             speech_model: value?.speech_model ?? "",
             voice: value?.voice ?? "alloy",
             supports_input: value?.supports_input ?? true,
@@ -289,6 +294,10 @@ function AudioProfileDialog({ open, value, onClose, onSave }: { open: boolean; v
             <TextField label={field("api_style") === "azure_deployment" ? "Azure resource endpoint" : "Base URL"} value={field("base_url")} onChange={event => set("base_url", event.target.value)} helperText={field("api_style") === "azure_deployment" ? "Example: https://your-resource.cognitiveservices.azure.com (no /openai path or query string)" : "Example: http://speech-server:8000/v1 or your external AI gateway URL"} />
             {field("api_style") === "azure_deployment" ? <TextField label="Azure API version" value={field("azure_api_version")} onChange={event => set("azure_api_version", event.target.value)} helperText="Use the API version shown by Azure for this deployment" /> : <Stack direction={{ xs: "column", md: "row" }} spacing={1}><TextField fullWidth label="Transcription path" value={field("transcription_path")} onChange={event => set("transcription_path", event.target.value)} /><TextField fullWidth label="Speech path" value={field("speech_path")} onChange={event => set("speech_path", event.target.value)} /></Stack>}
             <Stack direction={{ xs: "column", md: "row" }} spacing={1}><TextField fullWidth label={field("api_style") === "azure_deployment" ? "Transcription deployment name" : "Transcription model"} value={field("transcription_model")} disabled={!checked("supports_input")} onChange={event => set("transcription_model", event.target.value)} /><TextField fullWidth label={field("api_style") === "azure_deployment" ? "Speech deployment name" : "Speech model"} value={field("speech_model")} disabled={!checked("supports_output")} onChange={event => set("speech_model", event.target.value)} /></Stack>
+            <Stack direction={{ xs: "column", md: "row" }} spacing={1}>
+                <TextField fullWidth type="number" label="Maximum clip duration (seconds)" value={field("max_transcription_seconds")} disabled={!checked("supports_input")} onChange={event => set("max_transcription_seconds", event.target.value)} inputProps={{ min: 10, max: 3600, step: 1 }} helperText="Server-enforced; default 600 seconds" />
+                <TextField fullWidth type="number" label="Provider timeout (seconds)" value={field("transcription_timeout_seconds")} disabled={!checked("supports_input")} onChange={event => set("transcription_timeout_seconds", event.target.value)} inputProps={{ min: 10, max: 900, step: 1 }} helperText="Maximum wait for STT response" />
+            </Stack>
             <TextField label="Default voice" value={field("voice")} disabled={!checked("supports_output")} onChange={event => set("voice", event.target.value)} />
             <TextField select label="Authentication" value={field("auth_type")} onChange={event => set("auth_type", event.target.value)}>
                 <MenuItem value="none">None (private network)</MenuItem>

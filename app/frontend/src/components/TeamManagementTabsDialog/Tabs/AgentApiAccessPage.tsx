@@ -279,7 +279,7 @@ export function AgentApiAccessPage({ team, canManageExternalChannels = false }: 
             {loading ? (
                 <Box display="flex" justifyContent="center" py={6}><CircularProgress /></Box>
             ) : options.available_agents.length === 0 ? (
-                <Alert severity="warning">Create and activate a LangGraph Agent before enabling API access.</Alert>
+                <Alert severity="warning">Create and activate an Agentic Agent before enabling API access.</Alert>
             ) : options.items.length === 0 ? (
                 <Card variant="outlined"><CardContent><Typography>No API keys have been created for this Team.</Typography></CardContent></Card>
             ) : (

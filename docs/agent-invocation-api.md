@@ -15,7 +15,7 @@ publishes its machine-readable OpenAPI 3.0 contract at
 Each key is restricted to:
 
 - one Team;
-- one or more active LangGraph Agents in that Team;
+- one or more active Agentic Agents in that Team;
 - selected Team-wide Data Groups;
 - optional Global Knowledge;
 - an expiry date (90 days by default, maximum 365 days); and
@@ -37,7 +37,8 @@ Keys have one of two access types:
   business documents, messaging, MCP, sub-agents, and chart tools are disabled.
 
 Retiring a published Data Group removes it from existing External Customer keys
-on their next invocation. Legacy keys are treated as `internal_service`.
+on their next invocation. Existing keys without an access type are treated as
+`internal_service`.
 
 The complete key is displayed only after creation or rotation. NexoraAI stores
 a SHA-256 digest, not the plaintext secret. Treat the displayed value as a
@@ -185,7 +186,7 @@ Common status codes are:
 - `401`: missing, invalid, revoked or expired key;
 - `403`: the key does not allow that Agent or Knowledge scope;
 - `404`: Agent unavailable in the key's Team;
-- `409`: inactive/non-LangGraph Agent or stale configuration;
+- `409`: inactive/non-Agentic Agent or stale configuration;
 - `413`: input exceeds the configured character limit;
 - `429`: API-key rate limit or Team usage quota exceeded.
 

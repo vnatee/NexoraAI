@@ -12,7 +12,7 @@ def test_hr_employee_services_template_is_rag_only_and_privacy_preserving():
     prompt = agent["prompt"]
 
     assert agent["_id"] == HR_EMPLOYEE_SERVICES_SOURCE_ID
-    assert agent["config"]["runtime"] == "langgraph"
+    assert agent["config"]["agent_mode"] == "agentic"
     assert agent["config"]["llm_profile_id"] == "system"
     assert tools["knowledge_search"] == "always"
     assert all(
@@ -38,7 +38,7 @@ def test_hr_employee_services_template_is_rag_only_and_privacy_preserving():
     assert template["category"] == "HR & Employee Services"
     assert snapshot_requirements(agent) == {
         "llm_profile_id": "system",
-        "runtime": "langgraph",
+        "agent_mode": "agentic",
         "uses_knowledge": True,
         "declared_tools": [],
     }
