@@ -3772,3 +3772,12 @@ deselected`). The development App-only deployment is healthy, and a live
 read-only Chargeback calculation completed against the current database with an
 effective FX rate and no TypeError. Azure still needs browser acceptance after
 deploying this follow-up.
+
+Chargeback policy Time zone is now a searchable dropdown backed by the IANA
+zones installed in the application runtime. Internal implementation-only zones
+are filtered, UTC is listed first, and region grouping keeps the long list
+readable. Existing settings retain the same IANA string contract, so no data
+migration or Finance snapshot change is required. Focused Chargeback route and
+domain validation passes (`34 passed`), the complete service-free regression
+passes (`1436 passed`, `1 deselected`), and TypeScript plus the production build
+pass.

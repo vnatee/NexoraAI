@@ -774,6 +774,7 @@ from mongo_table_connecters.usage_chargeback import (
     get_chargeback_period,
     get_chargeback_settings,
     list_chargeback_periods,
+    list_chargeback_timezones,
     list_fx_rates,
     list_missing_price_mappings,
     normalize_chargeback_settings,
@@ -11541,6 +11542,7 @@ async def get_usage_chargeback(auth_claims: dict[str, Any]):
             "periods": [serialize_chargeback(item) for item in periods],
             "missing_price_mappings": [serialize_chargeback(item) for item in missing],
             "teams": teams,
+            "timezone_options": list_chargeback_timezones(),
         }), 200
     except AccessControlError as error:
         return error_response(error, "/usage-chargeback")

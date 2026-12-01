@@ -106,6 +106,15 @@ def test_settings_are_versioned_and_team_rules_are_validated(monkeypatch):
         )
 
 
+def test_chargeback_timezone_options_are_safe_and_searchable():
+    options = chargeback.list_chargeback_timezones()
+
+    assert options[0] == "UTC"
+    assert "Asia/Bangkok" in options
+    assert "localtime" not in options
+    assert not any(item.startswith(("posix/", "right/", "SystemV/")) for item in options)
+
+
 def test_missing_price_mapping_groups_safe_model_metadata(monkeypatch):
     created = datetime(2026, 11, 29, tzinfo=timezone.utc)
     monkeypatch.setattr(chargeback, "usage_collection", Collection([{

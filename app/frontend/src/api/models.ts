@@ -1553,6 +1553,7 @@ export interface ChargebackResponse {
     periods: ChargebackPeriod[];
     missing_price_mappings: MissingPriceMapping[];
     teams: Array<{ _id: string; name: string }>;
+    timezone_options: string[];
 }
 
 export interface UsageAutomationPolicy {

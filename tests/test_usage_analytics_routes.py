@@ -253,6 +253,7 @@ async def test_chargeback_returns_safe_control_plane(client, monkeypatch):
         "provider": "openai", "model": "gpt-test", "calls": 2, "tokens": 10,
     }])
     monkeypatch.setattr(app_module, "get_all_teams", lambda: [{"_id": "team-1", "name": "Team", "delete_at": None}])
+    monkeypatch.setattr(app_module, "list_chargeback_timezones", lambda: ["UTC", "Asia/Bangkok"])
 
     response = await client.get("/usage-chargeback?month=2026-11")
     payload = await response.get_json()
@@ -261,6 +262,7 @@ async def test_chargeback_returns_safe_control_plane(client, monkeypatch):
     assert payload["summary"]["period"]["key"] == "2026-11"
     assert payload["missing_price_mappings"][0]["model"] == "gpt-test"
     assert payload["teams"] == [{"_id": "team-1", "name": "Team"}]
+    assert payload["timezone_options"] == ["UTC", "Asia/Bangkok"]
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
-    Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
+    Alert, Autocomplete, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle,
     FormControl, InputLabel, MenuItem, Paper, Select, Stack, TextField, Typography
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
@@ -236,7 +236,16 @@ export const UsageChargebackPanel: React.FC<{
         <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }}>
             <Stack direction="row" justifyContent="space-between" alignItems="center"><Box><Typography variant="h6" fontWeight={850}>Chargeback policy</Typography><Typography variant="body2" color="text.secondary">Configuration version {draft.version}. Saving creates a new version for future open/closed snapshots.</Typography></Box><Button variant="contained" onClick={() => void saveSettings()} disabled={saving}>Save policy</Button></Stack>
             <Box display="grid" gridTemplateColumns={{ xs: "1fr", md: "repeat(3, 1fr)" }} gap={2} mt={2}>
-                <TextField label="IANA timezone" value={draft.timezone} onChange={event => setDraft({ ...draft, timezone: event.target.value })} />
+                <Autocomplete
+                    disableClearable
+                    options={data.timezone_options.includes(draft.timezone)
+                        ? data.timezone_options
+                        : [draft.timezone, ...data.timezone_options]}
+                    value={draft.timezone}
+                    groupBy={option => option.includes("/") ? option.split("/")[0] : "General"}
+                    onChange={(_event, value) => setDraft({ ...draft, timezone: value })}
+                    renderInput={params => <TextField {...params} label="Time zone" helperText="Used for monthly boundaries, forecasts, and closed periods." />}
+                />
                 <FormControl><InputLabel>Display currency</InputLabel><Select label="Display currency" value={draft.display_currency} onChange={event => setDraft({ ...draft, display_currency: event.target.value as "USD" | "THB" })}><MenuItem value="USD">USD</MenuItem><MenuItem value="THB">THB</MenuItem></Select></FormControl>
                 <TextField type="number" label="Shared monthly cost (USD)" value={draft.shared_monthly_cost_usd} onChange={event => setDraft({ ...draft, shared_monthly_cost_usd: Number(event.target.value) })} inputProps={{ min: 0, step: "any" }} />
                 <FormControl><InputLabel>Shared cost allocation</InputLabel><Select label="Shared cost allocation" value={draft.allocation_method} onChange={event => setDraft({ ...draft, allocation_method: event.target.value as ChargebackSettings["allocation_method"] })}><MenuItem value="proportional_estimated_cost">Proportional to estimated cost</MenuItem><MenuItem value="proportional_tokens">Proportional to tokens</MenuItem><MenuItem value="equal_active_teams">Equal active/configured Teams</MenuItem></Select></FormControl>

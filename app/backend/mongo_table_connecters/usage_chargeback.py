@@ -8,7 +8,7 @@ import uuid
 from calendar import monthrange
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
@@ -30,6 +30,23 @@ ALLOCATION_METHODS = {
     "proportional_tokens",
     "equal_active_teams",
 }
+
+
+def list_chargeback_timezones() -> list[str]:
+    """Return user-selectable IANA zones supported by this deployment."""
+
+    excluded_names = {"Factory", "localtime", "posixrules"}
+    excluded_prefixes = ("posix/", "right/", "SystemV/")
+    zones = {
+        zone
+        for zone in available_timezones()
+        if zone not in excluded_names
+        and not zone.startswith(excluded_prefixes)
+        and zone != "UTC"
+    }
+    general = sorted(zone for zone in zones if "/" not in zone)
+    regional = sorted(zone for zone in zones if "/" in zone)
+    return ["UTC", *general, *regional]
 
 
 def _number(
