@@ -3761,3 +3761,14 @@ is `ready`. No App error was logged during the post-start worker interval.
 Azure browser acceptance still needs one real Chat request through the affected
 MuleSoft route, followed by confirmation that the usage event is present and no
 related error appears in the App log.
+
+The Azure Chargeback page subsequently exposed the same MongoDB datetime
+boundary in effective FX rates: BSON dates decoded as naive UTC were compared
+with the aware report time. Effective-from, effective-to, creation, retirement,
+and close timestamps now pass through the existing UTC normalizer before Python
+comparisons. Focused Chargeback/Usage/Automation validation passes (`56
+passed`), and the complete service-free regression passes (`1435 passed`, `1
+deselected`). The development App-only deployment is healthy, and a live
+read-only Chargeback calculation completed against the current database with an
+effective FX rate and no TypeError. Azure still needs browser acceptance after
+deploying this follow-up.

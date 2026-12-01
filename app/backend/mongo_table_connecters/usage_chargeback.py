@@ -281,8 +281,8 @@ def retire_fx_rate(rate_id: str, *, actor_id: str) -> bool:
     current = fx_collection.find_one({"_id": rate_id, "enabled": True})
     if not current:
         return False
-    existing_end = current.get("effective_to")
-    effective_to = existing_end if isinstance(existing_end, datetime) and existing_end < now else now
+    existing_end = _date(current.get("effective_to"), "effective_to")
+    effective_to = existing_end if existing_end and existing_end < now else now
     result = fx_collection.update_one(
         {"_id": rate_id, "enabled": True},
         {"$set": {
@@ -298,14 +298,22 @@ def retire_fx_rate(rate_id: str, *, actor_id: str) -> bool:
 
 
 def effective_fx_rate(when: datetime) -> dict[str, Any] | None:
+    effective_at = _date(when, "when", required=True)
     candidates = []
-    for item in fx_collection.find({"effective_from": {"$lte": when}}):
-        if item.get("effective_to") and item["effective_to"] <= when:
+    for stored in fx_collection.find({"effective_from": {"$lte": effective_at}}):
+        item = dict(stored)
+        effective_from = _date(item.get("effective_from"), "effective_from", required=True)
+        effective_to = _date(item.get("effective_to"), "effective_to")
+        created_at = _date(item.get("created_at"), "created_at") or effective_from
+        if effective_to and effective_to <= effective_at:
             continue
+        item["effective_from"] = effective_from
+        item["effective_to"] = effective_to
+        item["created_at"] = created_at
         candidates.append(item)
     if not candidates:
         return None
-    return max(candidates, key=lambda item: (item["effective_from"], item.get("created_at") or item["effective_from"]))
+    return max(candidates, key=lambda item: (item["effective_from"], item["created_at"]))
 
 
 def _calls(record: dict[str, Any]) -> list[dict[str, Any]]:
@@ -605,7 +613,9 @@ def close_chargeback_period(
     period_key = _month(month)
     if confirmation != f"CLOSE {period_key}":
         raise ValueError(f"Type CLOSE {period_key} to confirm")
-    current_time = now or datetime.now(timezone.utc)
+    current_time = _date(
+        now or datetime.now(timezone.utc), "now", required=True
+    )
     settings = get_chargeback_settings()
     _start, end, _days = month_bounds(period_key, str(settings.get("timezone") or "UTC"))
     if end > current_time:

@@ -179,6 +179,37 @@ def test_summary_forecasts_and_allocates_shared_cost(monkeypatch):
     assert team["forecast_budget_percent"] is not None
 
 
+def test_effective_fx_rate_normalizes_naive_mongodb_dates(monkeypatch):
+    class FxCollection:
+        def find(self, _query):
+            return Cursor([
+                {
+                    "_id": "expired",
+                    "rate": 34,
+                    "effective_from": datetime(2026, 1, 1),
+                    "effective_to": datetime(2026, 1, 10),
+                    "created_at": datetime(2026, 1, 1),
+                },
+                {
+                    "_id": "current",
+                    "rate": 35,
+                    "effective_from": datetime(2026, 1, 10),
+                    "effective_to": None,
+                    "created_at": datetime(2026, 1, 10),
+                },
+            ])
+
+    monkeypatch.setattr(chargeback, "fx_collection", FxCollection())
+
+    result = chargeback.effective_fx_rate(
+        datetime(2026, 1, 16, tzinfo=timezone.utc)
+    )
+
+    assert result["_id"] == "current"
+    assert result["effective_from"].tzinfo == timezone.utc
+    assert result["created_at"].tzinfo == timezone.utc
+
+
 def test_close_period_is_fail_closed_and_snapshot_is_immutable(monkeypatch):
     periods = Collection()
     audit = Collection()
