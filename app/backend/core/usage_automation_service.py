@@ -522,8 +522,18 @@ async def evaluate_usage_alerts(policy: dict[str, Any], *, now: datetime) -> int
 async def process_due_usage_automation_policy(
     policy: dict[str, Any], *, worker_id: str, now: datetime
 ) -> None:
-    next_report = policy.get("next_report_at")
-    next_alert = policy.get("next_alert_at")
+    def utc_datetime(value: Any) -> datetime | None:
+        if not isinstance(value, datetime):
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    # PyMongo decodes BSON datetimes as naive UTC unless tz-aware decoding is
+    # explicitly enabled. Normalize scheduler values before comparing them with
+    # the aware worker clock.
+    next_report = utc_datetime(policy.get("next_report_at"))
+    next_alert = utc_datetime(policy.get("next_alert_at"))
     report_due = isinstance(next_report, datetime) and next_report <= now
     alert_due = isinstance(next_alert, datetime) and next_alert <= now
     error_code: str | None = None

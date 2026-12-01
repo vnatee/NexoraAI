@@ -364,8 +364,11 @@ async def test_gateway_conformance_passes_chat_stream_and_declared_tools(monkeyp
         async def close(self):
             return None
 
+    requests = []
+
     class Completions:
         async def create(self, **kwargs):
+            requests.append(kwargs)
             if kwargs.get("stream"):
                 return Stream()
             if kwargs.get("tools"):
@@ -403,6 +406,8 @@ async def test_gateway_conformance_passes_chat_stream_and_declared_tools(monkeyp
         "tool_calling": "passed",
         "vision": "skipped",
     }
+    stream_request = next(item for item in requests if item.get("stream"))
+    assert stream_request["stream_options"] == {"include_usage": True}
 
 
 @pytest.mark.asyncio

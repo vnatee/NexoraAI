@@ -3727,3 +3727,37 @@ Ask is accurately labelled and implemented as approval before each Live Run.
 Focused Playground/runtime/mail/security validation passes (`81 passed`),
 Python compilation, focused Ruff, TypeScript checking, and the production
 frontend build pass.
+
+## 2026-12-01: External AI Gateway streaming usage compatibility
+
+An Azure production Agent passed Playground but failed in Chat because the
+MuleSoft route rejected streaming requests without
+`stream_options.include_usage=true`. InsightSphere already added this option
+before vendor normalization, but the generic OpenAI-compatible vendor policy
+removed it. Gateway streaming now treats provider usage as part of the governed
+External AI Gateway contract while direct compatible-provider routes retain
+their existing behavior. The gateway conformance streaming probe sends the
+same option, so this incompatibility can be detected before an Agent is used in
+Chat.
+
+Durable usage persistence is also tolerant of Mongo-compatible update
+acknowledgements that omit PyMongo's optional `upserted_id` attribute. The
+durable upsert remains authoritative; a reduced acknowledgement no longer
+causes a post-write `AttributeError` or marks an otherwise successful request
+as metering failed.
+
+The Usage automation worker now normalizes MongoDB's naive UTC schedule dates
+before comparing them with its timezone-aware UTC clock. This removes the
+startup-cycle `TypeError` seen when an existing report or alert policy was due;
+the report, alert, retry, and next-run behavior is otherwise unchanged.
+
+Focused Gateway/vendor/usage/automation validation passes (`69 passed`). The
+complete service-free regression passes (`1434 passed`, `1 deselected`), Python
+compilation and focused Ruff (excluding the existing mixed-line-ending import
+order finding in `approach.py`) pass, and the TypeScript production build
+passes. The App-only development deployment passed health checks; App, Line
+Bridge, Docling, and GPUStack are healthy, liveness is `alive`, and readiness
+is `ready`. No App error was logged during the post-start worker interval.
+Azure browser acceptance still needs one real Chat request through the affected
+MuleSoft route, followed by confirmation that the usage event is present and no
+related error appears in the App log.

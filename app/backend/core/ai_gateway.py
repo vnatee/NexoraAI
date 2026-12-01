@@ -535,6 +535,7 @@ async def run_gateway_conformance(
                 messages=[{"role": "user", "content": prompt}],
                 max_tokens=8,
                 stream=True,
+                stream_options={"include_usage": True},
             )
             received_chunk = False
             async for _chunk in stream:

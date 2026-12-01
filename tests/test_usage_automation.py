@@ -189,6 +189,44 @@ async def test_coverage_alerts_use_cooldown_period_and_one_delivery(monkeypatch)
     assert delivered[0]["status"] == "sent"
 
 
+@pytest.mark.asyncio
+async def test_due_policy_accepts_naive_utc_dates_from_mongodb(monkeypatch):
+    policy = {
+        "_id": "policy-1",
+        **_payload(),
+        "next_report_at": datetime(2026, 11, 30, 1),
+        "next_alert_at": datetime(2026, 11, 30, 1),
+    }
+    calls = []
+    released = []
+
+    async def send_report(_policy, *, now):
+        calls.append(("report", now))
+
+    async def evaluate_alerts(_policy, *, now):
+        calls.append(("alert", now))
+        return 0
+
+    monkeypatch.setattr(service, "send_scheduled_usage_report", send_report)
+    monkeypatch.setattr(service, "evaluate_usage_alerts", evaluate_alerts)
+    monkeypatch.setattr(
+        service,
+        "release_usage_automation_policy",
+        lambda *args, **kwargs: released.append((args, kwargs)),
+    )
+
+    now = datetime(2026, 11, 30, 2, tzinfo=timezone.utc)
+    await service.process_due_usage_automation_policy(
+        policy,
+        worker_id="worker-1",
+        now=now,
+    )
+
+    assert calls == [("report", now), ("alert", now)]
+    assert released[0][0] == ("policy-1",)
+    assert released[0][1]["error_code"] is None
+
+
 def test_chargeback_forecast_budget_creates_team_specific_alert(monkeypatch):
     policy = {"_id": "policy-1", **_payload(scope="system")}
     monkeypatch.setattr(service, "get_usage_analytics", lambda *_args, **_kwargs: {

@@ -348,5 +348,10 @@ def insert_user_usage(
     return {
         "usage_event_id": usage_event_id,
         "tokens_total": normalized_total,
-        "inserted": result.upserted_id is not None,
+        # PyMongo exposes upserted_id, while some Mongo-compatible backends and
+        # test adapters return a reduced result object (or no result) even
+        # after accepting the write. Persistence must not fail after the
+        # durable update solely because that optional acknowledgement field is
+        # unavailable.
+        "inserted": getattr(result, "upserted_id", None) is not None,
     }

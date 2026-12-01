@@ -189,3 +189,28 @@ def test_insert_user_usage_is_idempotent_by_usage_event_id(monkeypatch):
     assert collection.update_one.call_args.args[0] == {"_id": "request-1"}
     assert collection.update_one.call_args.kwargs["upsert"] is True
     assert result == {"usage_event_id": "request-1", "tokens_total": 15, "inserted": True}
+
+
+def test_insert_user_usage_accepts_reduced_mongo_update_acknowledgement(monkeypatch):
+    collection = MagicMock()
+    collection.update_one.return_value = None
+    monkeypatch.setattr(save_tokens_usage, "usage_collection", collection)
+    monkeypatch.setattr(save_tokens_usage, "summarize_turn", lambda _response: _tokens())
+    monkeypatch.setattr(
+        save_tokens_usage,
+        "get_user_by_ad_email",
+        lambda _username: {"_id": "user-1"},
+    )
+
+    result = save_tokens_usage.insert_user_usage(
+        {"preferred_username": "user@example.com"},
+        "response",
+        metadata={"usage_event_id": "request-1"},
+    )
+
+    collection.update_one.assert_called_once()
+    assert result == {
+        "usage_event_id": "request-1",
+        "tokens_total": 15,
+        "inserted": False,
+    }

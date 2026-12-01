@@ -152,3 +152,47 @@ def test_create_chat_completion_omits_null_seed_for_compatible_providers():
     )
 
     assert "seed" not in create.call_args.kwargs
+
+
+def test_external_gateway_stream_keeps_required_usage_for_compatible_vendor():
+    approach = object.__new__(Approach)
+    client, create = _client_with_create_mock()
+    approach.openai_client = client
+    approach.reasoning_effort = None
+
+    approach.create_chat_completion(
+        chatgpt_deployment=None,
+        chatgpt_model="claude-route",
+        messages=[{"role": "user", "content": "hello"}],
+        overrides={
+            "_llm_vendor": "other_openai_compatible",
+            "_llm_route_type": "external_gateway",
+        },
+        response_token_limit=100,
+        should_stream=True,
+    )
+
+    assert create.call_args.kwargs["stream"] is True
+    assert create.call_args.kwargs["stream_options"] == {"include_usage": True}
+
+
+def test_direct_compatible_vendor_stream_still_omits_unsupported_usage_option():
+    approach = object.__new__(Approach)
+    client, create = _client_with_create_mock()
+    approach.openai_client = client
+    approach.reasoning_effort = None
+
+    approach.create_chat_completion(
+        chatgpt_deployment=None,
+        chatgpt_model="compatible-model",
+        messages=[{"role": "user", "content": "hello"}],
+        overrides={
+            "_llm_vendor": "other_openai_compatible",
+            "_llm_route_type": "direct_development",
+        },
+        response_token_limit=100,
+        should_stream=True,
+    )
+
+    assert create.call_args.kwargs["stream"] is True
+    assert "stream_options" not in create.call_args.kwargs

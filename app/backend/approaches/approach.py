@@ -460,7 +460,11 @@ class Approach(ABC):
     def apply_chat_completion_policy(
         self, overrides: dict[str, Any], params: dict[str, Any]
     ) -> dict[str, Any]:
-        return apply_llm_vendor_chat_policy(overrides.get("_llm_vendor"), params)
+        return apply_llm_vendor_chat_policy(
+            overrides.get("_llm_vendor"),
+            params,
+            require_stream_usage=overrides.get("_llm_route_type") == "external_gateway",
+        )
 
     def create_chat_completion(
         self,

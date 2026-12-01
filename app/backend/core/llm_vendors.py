@@ -124,7 +124,12 @@ def get_llm_vendor(vendor_id: str) -> LLMVendor:
         raise ValueError(f"Unsupported LLM vendor '{vendor_id}'. Expected one of: {allowed}") from error
 
 
-def apply_llm_vendor_chat_policy(vendor_id: str | None, params: dict[str, Any]) -> dict[str, Any]:
+def apply_llm_vendor_chat_policy(
+    vendor_id: str | None,
+    params: dict[str, Any],
+    *,
+    require_stream_usage: bool = False,
+) -> dict[str, Any]:
     """Normalize OpenAI Chat Completions parameters for a vendor compatibility layer."""
     vendor = get_llm_vendor(vendor_id or "openai")
     normalized = dict(params)
@@ -141,7 +146,9 @@ def apply_llm_vendor_chat_policy(vendor_id: str | None, params: dict[str, Any]) 
     if not vendor.send_n:
         normalized.pop("n", None)
 
-    if not normalized.get("stream") or not vendor.supports_stream_usage:
+    if not normalized.get("stream") or (
+        not vendor.supports_stream_usage and not require_stream_usage
+    ):
         normalized.pop("stream_options", None)
 
     if vendor.id == "ollama" and normalized.get("tools"):
