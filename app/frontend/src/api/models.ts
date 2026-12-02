@@ -1173,11 +1173,24 @@ export interface DataGroupDisplay {
     delete_at?: string;
     user_id: User[];
     access_mode: "team" | "selected_users";
+    description?: string;
+    content_count?: number;
     exposure?: "internal" | "external";
     publication_status?: "not_applicable" | "draft" | "published" | "retired";
     publication_version?: number;
     published_at?: string | null;
     published_by?: string | null;
+}
+
+export interface DataGroupContentItem {
+    id: string;
+    name: string;
+    source_type: "document" | "website";
+    status: "ready" | "processing" | "failed" | "duplicate";
+    size: number;
+    pages?: number | null;
+    updated_at?: string | null;
+    indexed_at?: string | null;
 }
 
 export interface DataGroupWithView {

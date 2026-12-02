@@ -35,12 +35,14 @@ import { useMsal } from "@azure/msal-react";
 
 import {
     get_data_group_by_team,
+    getDataGroupContents,
     create_data_group,
     edit_data_group,
     delete_data_group,
     updateDataGroupPublication,
     get_users_by_team_id,
     DataGroupDisplay,
+    DataGroupContentItem,
     TeamProfile,
     User
 } from "../../../api";
@@ -69,6 +71,9 @@ export function DataGroupManagementPage({ team, canManageExternalChannels = fals
     const [deletingId, setDeletingId] = useState<string | null>(null);
     const [openNew, setOpenNew] = useState(false);
     const [viewGroup, setViewGroup] = useState<DataGroupDisplay | null>(null);
+    const [viewContents, setViewContents] = useState<DataGroupContentItem[]>([]);
+    const [viewContentsLoading, setViewContentsLoading] = useState(false);
+    const [viewContentsError, setViewContentsError] = useState("");
     const [assignGroup, setAssignGroup] = useState<DataGroupDisplay | null>(null);
     const [deleteGroup, setDeleteGroup] = useState<DataGroupDisplay | null>(null);
     const [publicationChange, setPublicationChange] = useState<PublicationChange | null>(null);
@@ -100,6 +105,36 @@ export function DataGroupManagementPage({ team, canManageExternalChannels = fals
 
         loadDataGroups();
     }, [team, instance]);
+
+    useEffect(() => {
+        let active = true;
+        const loadContents = async () => {
+            if (!viewGroup || !team?._id) {
+                setViewContents([]);
+                setViewContentsError("");
+                return;
+            }
+            try {
+                setViewContentsLoading(true);
+                setViewContentsError("");
+                const token = await getToken(instance);
+                if (!token) return;
+                const contents = await getDataGroupContents(team._id, viewGroup._id, token);
+                if (active) setViewContents(contents);
+            } catch (err) {
+                if (active) {
+                    setViewContents([]);
+                    setViewContentsError(err instanceof Error ? err.message : "Failed to load knowledge contents");
+                }
+            } finally {
+                if (active) setViewContentsLoading(false);
+            }
+        };
+        void loadContents();
+        return () => {
+            active = false;
+        };
+    }, [viewGroup, team, instance]);
 
     /* =========================
        LOAD USERS FOR ASSIGN USER
@@ -161,7 +196,13 @@ export function DataGroupManagementPage({ team, canManageExternalChannels = fals
         setActionGroup(null);
     };
 
-    const filteredGroups = useMemo(() => dataGroups.filter(d => d.name.toLowerCase().includes(search.toLowerCase())), [dataGroups, search]);
+    const filteredGroups = useMemo(() => {
+        const query = search.trim().toLowerCase();
+        if (!query) return dataGroups;
+        return dataGroups.filter(d =>
+            [d.name, d.description].filter(Boolean).some(value => String(value).toLowerCase().includes(query))
+        );
+    }, [dataGroups, search]);
 
     /* =========================
        RENDER
@@ -173,7 +214,7 @@ export function DataGroupManagementPage({ team, canManageExternalChannels = fals
                 <Box>
                     <Typography variant="h6">Data Group Management</Typography>
                     <Typography variant="body2" color="text.secondary">
-                        Manage data group access
+                        Describe, organize, and control access to Team Knowledge
                     </Typography>
                 </Box>
 
@@ -209,7 +250,7 @@ export function DataGroupManagementPage({ team, canManageExternalChannels = fals
                                 }}
                                 sx={{
                                     p: 2,
-                                    minHeight: 260,
+                                    minHeight: 300,
                                     display: "flex",
                                     flexDirection: "column",
                                     alignItems: "center",
@@ -229,14 +270,30 @@ export function DataGroupManagementPage({ team, canManageExternalChannels = fals
                                     <FolderSharedIcon sx={{ fontSize: 40 }} />
                                 </Avatar>
                                 <Typography variant="h6" fontSize="1rem" fontWeight={700} sx={{ minHeight: 42, overflowWrap: "anywhere" }}>{dg.name}</Typography>
-                                <Typography variant="body2" color="text.secondary">
-                                    {dg.access_mode === "team" ? "Available to every Team member" : "Available only to selected members"}
+                                <Typography
+                                    variant="body2"
+                                    color="text.secondary"
+                                    sx={{
+                                        minHeight: 40,
+                                        display: "-webkit-box",
+                                        WebkitLineClamp: 2,
+                                        WebkitBoxOrient: "vertical",
+                                        overflow: "hidden",
+                                        fontStyle: dg.description ? "normal" : "italic"
+                                    }}
+                                >
+                                    {dg.description || "No description yet"}
                                 </Typography>
                                 {dg.exposure === "external" && (
                                     <Chip size="small" color={dg.publication_status === "published" ? "primary" : "warning"} label={`External · ${dg.publication_status || "draft"}`} sx={{ mt: 1 }} />
                                 )}
                                 <Box sx={{ flex: 1 }} />
-                                <Chip size="small" variant="outlined" label={`${dg.user_id?.length ?? 0} selected users`} sx={{ mt: 2 }} />
+                                <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" justifyContent="center" sx={{ mt: 2 }}>
+                                    <Chip size="small" variant="outlined" label={`${dg.content_count ?? 0} sources`} />
+                                    {dg.access_mode === "selected_users" && (
+                                        <Chip size="small" variant="outlined" label={`${dg.user_id?.length ?? 0} users`} />
+                                    )}
+                                </Stack>
                             </Paper>
                         ))}
                     </Box>
@@ -248,7 +305,7 @@ export function DataGroupManagementPage({ team, canManageExternalChannels = fals
                     <VisibilityIcon fontSize="small" sx={{ mr: 1.5 }} /> View details
                 </MenuItem>
                 <MenuItem onClick={() => { if (actionGroup) setAssignGroup(actionGroup); setActionAnchor(null); setActionGroup(null); }}>
-                    <GroupAddIcon fontSize="small" sx={{ mr: 1.5 }} /> Manage access
+                    <GroupAddIcon fontSize="small" sx={{ mr: 1.5 }} /> Edit details and access
                 </MenuItem>
                 {actionGroup?.access_mode === "team" && actionGroup.exposure !== "external" && (
                     <MenuItem disabled={saving} onClick={() => requestPublicationChange({ group: actionGroup, exposure: "external", status: "draft" })}>
@@ -285,7 +342,7 @@ export function DataGroupManagementPage({ team, canManageExternalChannels = fals
                         const token = await getToken(instance);
                         if (!token) return;
 
-                        await create_data_group(team._id, payload.name, payload.users_id, payload.access_mode, token);
+                        await create_data_group(team._id, payload.name, payload.description, payload.users_id, payload.access_mode, token);
 
                         const refreshed = await get_data_group_by_team(team._id, token);
                         setDataGroups(refreshed ?? []);
@@ -301,7 +358,13 @@ export function DataGroupManagementPage({ team, canManageExternalChannels = fals
             />
 
             {/* VIEW */}
-            <ViewDataGroupDialog group={viewGroup} onClose={() => setViewGroup(null)} />
+            <ViewDataGroupDialog
+                group={viewGroup}
+                contents={viewContents}
+                contentsLoading={viewContentsLoading}
+                contentsError={viewContentsError}
+                onClose={() => setViewGroup(null)}
+            />
 
             {/* ASSIGN USERS + EDIT NAME */}
             <AssignUserDialog
@@ -319,7 +382,7 @@ export function DataGroupManagementPage({ team, canManageExternalChannels = fals
                         if (!token) return;
 
                         const dataGroupId = assignGroup._id;
-                        await edit_data_group(dataGroupId, payload.name, payload.users_id, payload.access_mode, token);
+                        await edit_data_group(dataGroupId, payload.name, payload.description, payload.users_id, payload.access_mode, token);
 
                         const refreshed = await get_data_group_by_team(team._id, token);
                         setDataGroups(refreshed ?? []);
@@ -383,6 +446,7 @@ type DataGroupAccessMode = "team" | "selected_users";
 
 type DataGroupFormPayload = {
     name: string;
+    description: string;
     access_mode: DataGroupAccessMode;
     users_id: string[];
 };
@@ -504,12 +568,14 @@ function NewDataGroupDialog({
     onCreate: (payload: DataGroupFormPayload) => Promise<void>;
 }) {
     const [name, setName] = useState("");
+    const [description, setDescription] = useState("");
     const [accessMode, setAccessMode] = useState<DataGroupAccessMode>("team");
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
     useEffect(() => {
         if (!open) {
             setName("");
+            setDescription("");
             setAccessMode("team");
             setSelectedIds([]);
         }
@@ -520,6 +586,17 @@ function NewDataGroupDialog({
             <DialogTitle>New Data Group</DialogTitle>
             <DialogContent dividers>
                 <TextField label="Data Group Name" fullWidth disabled={loading} value={name} onChange={e => setName(e.target.value)} />
+                <TextField
+                    label="Description"
+                    fullWidth
+                    multiline
+                    minRows={3}
+                    disabled={loading}
+                    value={description}
+                    onChange={event => setDescription(event.target.value.slice(0, 500))}
+                    helperText={`${description.length}/500 · Describe what belongs in this data group.`}
+                    sx={{ mt: 2 }}
+                />
                 <DataGroupAccessEditor
                     accessMode={accessMode}
                     onAccessModeChange={setAccessMode}
@@ -537,7 +614,7 @@ function NewDataGroupDialog({
                 <Button
                     variant="contained"
                     disabled={!name.trim() || loading || (accessMode === "selected_users" && selectedIds.length === 0)}
-                    onClick={() => onCreate({ name: name.trim(), access_mode: accessMode, users_id: accessMode === "team" ? [] : selectedIds })}
+                    onClick={() => onCreate({ name: name.trim(), description: description.trim(), access_mode: accessMode, users_id: accessMode === "team" ? [] : selectedIds })}
                 >
                     {loading ? "Creating..." : "Create"}
                 </Button>
@@ -587,28 +664,130 @@ function VirtualizedDataGroupList({
     );
 }
 
-function ViewDataGroupDialog({ group, onClose }: { group: DataGroupDisplay | null; onClose: () => void }) {
+function formatContentSize(size: number): string {
+    if (!size) return "—";
+    const units = ["B", "KB", "MB", "GB"];
+    let value = size;
+    let index = 0;
+    while (value >= 1024 && index < units.length - 1) {
+        value /= 1024;
+        index += 1;
+    }
+    return `${value.toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
+function formatContentDate(value?: string | null): string {
+    if (!value) return "Not indexed";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? "Not indexed" : date.toLocaleString();
+}
+
+function ViewDataGroupDialog({
+    group,
+    contents,
+    contentsLoading,
+    contentsError,
+    onClose
+}: {
+    group: DataGroupDisplay | null;
+    contents: DataGroupContentItem[];
+    contentsLoading: boolean;
+    contentsError: string;
+    onClose: () => void;
+}) {
+    const [contentSearch, setContentSearch] = useState("");
+    useEffect(() => setContentSearch(""), [group?._id]);
+    const filteredContents = useMemo(() => {
+        const query = contentSearch.trim().toLowerCase();
+        return query ? contents.filter(item => item.name.toLowerCase().includes(query)) : contents;
+    }, [contents, contentSearch]);
     if (!group) return null;
 
     return (
-        <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+        <Dialog open onClose={onClose} maxWidth="md" fullWidth>
             <DialogTitle>{group.name}</DialogTitle>
             <DialogContent dividers>
-                {group.access_mode === "team" ? (
-                    <Alert severity="success">Everyone in this team can use this data group.</Alert>
-                ) : (
-                    <Stack spacing={1}>
-                        <Typography variant="subtitle2">Selected users ({group.user_id?.length ?? 0})</Typography>
-                        {group.user_id.map((u: User) => (
-                        <Box key={u._id} mb={1}>
-                            <Typography>
-                                {u.first_name} {u.last_name}
-                            </Typography>
-                            <Typography variant="caption" color="text.secondary">{userIdentity(u)}</Typography>
+                <Stack spacing={3}>
+                    <Box>
+                        <Typography variant="overline" color="text.secondary">Description</Typography>
+                        <Typography sx={{ whiteSpace: "pre-wrap" }}>
+                            {group.description || "No description has been added."}
+                        </Typography>
+                    </Box>
+
+                    <Box>
+                        <Typography variant="overline" color="text.secondary">Access</Typography>
+                        {group.access_mode === "team" ? (
+                            <Alert severity="success">Everyone in this team can use this data group.</Alert>
+                        ) : (
+                            <Stack spacing={1}>
+                                <Typography variant="subtitle2">Selected users ({group.user_id?.length ?? 0})</Typography>
+                                {group.user_id.map((u: User) => (
+                                    <Box key={u._id}>
+                                        <Typography>{u.first_name} {u.last_name}</Typography>
+                                        <Typography variant="caption" color="text.secondary">{userIdentity(u)}</Typography>
+                                    </Box>
+                                ))}
+                            </Stack>
+                        )}
+                    </Box>
+
+                    <Box>
+                        <Box display="flex" justifyContent="space-between" alignItems="center" gap={2} mb={1.5}>
+                            <Box>
+                                <Typography variant="h6" fontSize="1rem">Knowledge contents</Typography>
+                                <Typography variant="body2" color="text.secondary">
+                                    Current documents and websites assigned to this data group
+                                </Typography>
+                            </Box>
+                            <Chip size="small" label={`${contents.length} sources`} />
                         </Box>
-                        ))}
-                    </Stack>
-                )}
+                        <TextField
+                            size="small"
+                            fullWidth
+                            placeholder="Search knowledge contents..."
+                            value={contentSearch}
+                            onChange={event => setContentSearch(event.target.value)}
+                            sx={{ mb: 1.5 }}
+                        />
+                        {contentsError ? (
+                            <Alert severity="error">{contentsError}</Alert>
+                        ) : contentsLoading ? (
+                            <Stack spacing={1}>
+                                {Array.from({ length: 3 }).map((_, index) => (
+                                    <Skeleton key={index} variant="rounded" height={72} />
+                                ))}
+                            </Stack>
+                        ) : filteredContents.length === 0 ? (
+                            <Paper variant="outlined" sx={{ p: 3, textAlign: "center" }}>
+                                <Typography color="text.secondary">
+                                    {contents.length === 0 ? "No knowledge sources are assigned yet." : "No matching source found."}
+                                </Typography>
+                            </Paper>
+                        ) : (
+                            <Stack spacing={1} sx={{ maxHeight: 320, overflowY: "auto", pr: 0.5 }}>
+                                {filteredContents.map(item => (
+                                    <Paper key={item.id} variant="outlined" sx={{ p: 1.5 }}>
+                                        <Box display="flex" justifyContent="space-between" alignItems="flex-start" gap={2}>
+                                            <Box minWidth={0}>
+                                                <Typography fontWeight={600} sx={{ overflowWrap: "anywhere" }}>{item.name}</Typography>
+                                                <Typography variant="caption" color="text.secondary">
+                                                    {item.source_type === "website" ? `Website · ${item.pages ?? 0} pages` : "Document"}
+                                                    {` · ${formatContentSize(item.size)} · Indexed ${formatContentDate(item.indexed_at)}`}
+                                                </Typography>
+                                            </Box>
+                                            <Chip
+                                                size="small"
+                                                color={item.status === "ready" ? "success" : item.status === "failed" ? "error" : item.status === "processing" ? "info" : "warning"}
+                                                label={item.status === "ready" ? "Ready" : item.status === "failed" ? "Failed" : item.status === "processing" ? "Processing" : "Duplicate"}
+                                            />
+                                        </Box>
+                                    </Paper>
+                                ))}
+                            </Stack>
+                        )}
+                    </Box>
+                </Stack>
             </DialogContent>
             <DialogActions>
                 <Button onClick={onClose}>Close</Button>
@@ -649,12 +828,14 @@ function AssignUserDialog({
     onConfirm: (payload: DataGroupFormPayload) => Promise<void>;
 }) {
     const [name, setName] = useState("");
+    const [description, setDescription] = useState("");
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [accessMode, setAccessMode] = useState<DataGroupAccessMode>("team");
 
     useEffect(() => {
         if (!group) return;
         setName(group.name);
+        setDescription(group.description ?? "");
         setSelectedIds(group.user_id.map(u => u._id));
         setAccessMode(group.access_mode ?? (group.user_id.length === 0 ? "team" : "selected_users"));
     }, [group]);
@@ -664,7 +845,8 @@ function AssignUserDialog({
     const hasUserChange = JSON.stringify([...selectedIds].sort()) !== JSON.stringify(originalIds);
     const originalAccessMode = group?.access_mode ?? ((group?.user_id.length ?? 0) === 0 ? "team" : "selected_users");
     const hasNameChange = name.trim() !== (group?.name ?? "").trim();
-    const hasChange = hasUserChange || hasNameChange || accessMode !== originalAccessMode;
+    const hasDescriptionChange = description.trim() !== (group?.description ?? "").trim();
+    const hasChange = hasUserChange || hasNameChange || hasDescriptionChange || accessMode !== originalAccessMode;
 
     const isDisabled = loading;
 
@@ -678,6 +860,17 @@ function AssignUserDialog({
                 {/* EDIT NAME */}
                 <Box mb={2}>
                     <TextField label="Data Group Name" fullWidth disabled={isDisabled} value={name} onChange={e => setName(e.target.value)} />
+                    <TextField
+                        label="Description"
+                        fullWidth
+                        multiline
+                        minRows={3}
+                        disabled={isDisabled}
+                        value={description}
+                        onChange={event => setDescription(event.target.value.slice(0, 500))}
+                        helperText={`${description.length}/500 · Describe what belongs in this data group.`}
+                        sx={{ mt: 2 }}
+                    />
                 </Box>
 
                 <DataGroupAccessEditor
@@ -699,7 +892,7 @@ function AssignUserDialog({
                 <Button
                     variant="contained"
                     disabled={!hasChange || isDisabled || !name.trim() || (accessMode === "selected_users" && selectedIds.length === 0)}
-                    onClick={() => onConfirm({ name: name.trim(), access_mode: accessMode, users_id: accessMode === "team" ? [] : selectedIds })}
+                    onClick={() => onConfirm({ name: name.trim(), description: description.trim(), access_mode: accessMode, users_id: accessMode === "team" ? [] : selectedIds })}
                 >
                     {loading ? "Saving..." : "Save"}
                 </Button>
@@ -776,7 +969,7 @@ function DataGroupListSkeleton({ count = 6 }: { count?: number }) {
                 <Paper
                     key={idx}
                     variant="outlined"
-                    sx={{ p: 2, minHeight: 260, display: "flex", flexDirection: "column", alignItems: "center" }}
+                    sx={{ p: 2, minHeight: 300, display: "flex", flexDirection: "column", alignItems: "center" }}
                 >
                     <Skeleton variant="rounded" width={72} height={72} sx={{ mt: 3, mb: 2 }} />
                     <Skeleton variant="text" width="65%" height={28} />

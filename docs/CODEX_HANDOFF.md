@@ -3781,3 +3781,19 @@ migration or Finance snapshot change is required. Focused Chargeback route and
 domain validation passes (`34 passed`), the complete service-free regression
 passes (`1436 passed`, `1 deselected`), and TypeScript plus the production build
 pass.
+
+Data Groups now carry an optional 500-character description and expose a
+derived Knowledge contents inventory without copying source lists into the Data
+Group document. Management cards show the description and current source count;
+Details shows assigned Team documents and indexed Team websites with source
+type, size/page count, processing state, and latest known index time. Existing
+Data Groups remain valid with an empty description. The contents endpoint
+requires the existing **Manage team data groups** permission and verifies Team
+ownership. Focused Data Group/effective-access/external-publication validation
+passes (`23 passed`), the service-free regression passes (`1442 passed`, `1
+deselected` for the known image-only PDF fixture), and TypeScript plus the
+production frontend build pass. Browser acceptance remains to create/edit a
+description and compare the Details inventory with Team Knowledge uploads and
+an indexed website. The App-only development deployment completed successfully;
+App, Line Bridge, Docling, and GPUStack are healthy, and the live/readiness
+endpoints return `alive`/`ready` with no App error in the post-start log window.

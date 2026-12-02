@@ -81,7 +81,8 @@ import {
     AgentInvocationKeyOptions,
     AgentInvocationKeyCreatePayload,
     AgentInvocationKeyCreatedResponse,
-    EvidenceMatrixJob
+    EvidenceMatrixJob,
+    DataGroupContentItem
 } from "./models";
 import type { KnowledgeMetadataProfile } from "./models";
 import { useLogin, getToken, isUsingAppServicesLogin } from "../authConfig";
@@ -2798,6 +2799,7 @@ export async function getEffectiveAccess(
 export async function create_data_group(
     team_id: string,
     data_group_name: string,
+    description: string,
     users_id: string[],
     access_mode: "team" | "selected_users",
     idToken: string
@@ -2807,7 +2809,7 @@ export async function create_data_group(
     const response = await fetch("/create_data_group", {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ team_id, data_group_name, users_id, access_mode })
+        body: JSON.stringify({ team_id, data_group_name, description, users_id, access_mode })
     });
 
     const dataResponse: any = await response.json().catch(() => ({}));
@@ -2820,6 +2822,7 @@ export async function create_data_group(
 export async function edit_data_group(
     data_group_id: string,
     data_group_name: string,
+    description: string,
     users_id: string[],
     access_mode: "team" | "selected_users",
     idToken: string
@@ -2829,7 +2832,7 @@ export async function edit_data_group(
     const response = await fetch("/edit_data_group", {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ data_group_id, data_group_name, users_id, access_mode })
+        body: JSON.stringify({ data_group_id, data_group_name, description, users_id, access_mode })
     });
 
     const dataResponse: any = await response.json().catch(() => ({}));
@@ -2837,6 +2840,23 @@ export async function edit_data_group(
         throw new Error(dataResponse?.error || `edit data group failed: ${response.statusText}`);
     }
     return await dataResponse;
+}
+
+export async function getDataGroupContents(
+    teamId: string,
+    dataGroupId: string,
+    idToken: string
+): Promise<DataGroupContentItem[]> {
+    const headers = await getHeaders(idToken);
+    const response = await fetch(
+        `/teams/${encodeURIComponent(teamId)}/data-groups/${encodeURIComponent(dataGroupId)}/contents`,
+        { method: "GET", headers }
+    );
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        throw new Error(body?.error || `get data group contents failed: ${response.statusText}`);
+    }
+    return body.items ?? [];
 }
 
 

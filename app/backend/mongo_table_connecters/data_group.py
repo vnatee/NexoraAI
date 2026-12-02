@@ -10,7 +10,12 @@ EXPOSURE_INTERNAL = "internal"
 EXPOSURE_EXTERNAL = "external"
 EXTERNAL_PUBLICATION_STATUSES = {"draft", "published", "retired"}
 
-def insert_data_group(name: str,user_id: list[str], access_mode: str = "team"):
+def insert_data_group(
+    name: str,
+    user_id: list[str],
+    access_mode: str = "team",
+    description: str = "",
+):
     data_group_id = str(uuid.uuid4())
     data_group_data = {
         "_id": data_group_id,         
@@ -18,6 +23,7 @@ def insert_data_group(name: str,user_id: list[str], access_mode: str = "team"):
         "update_at": datetime.utcnow(),  
         "delete_at": None,              
         "name": name,                  
+        "description": description,
         "user_id": user_id,
         "access_mode": access_mode,
         "exposure": EXPOSURE_INTERNAL,
@@ -43,7 +49,13 @@ def get_all_data_groups_by_user_id(user_id: str):
     data_groups = list(data_groups_collection.find({"user_id": user_id,"delete_at": None}))
     return data_groups
 
-def update_data_group(data_group_id: str, name: str = None,user_id: list[str] = None, access_mode: str = None):
+def update_data_group(
+    data_group_id: str,
+    name: str = None,
+    user_id: list[str] = None,
+    access_mode: str = None,
+    description: str = None,
+):
     update_data = {
         "update_at": datetime.utcnow()
     }
@@ -53,6 +65,8 @@ def update_data_group(data_group_id: str, name: str = None,user_id: list[str] = 
         update_data["user_id"] = user_id
     if access_mode is not None:
         update_data["access_mode"] = access_mode
+    if description is not None:
+        update_data["description"] = description
 
     result = data_groups_collection.update_one(
         {"_id": data_group_id}, {"$set": update_data})

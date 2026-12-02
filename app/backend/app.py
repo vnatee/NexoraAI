@@ -14726,6 +14726,12 @@ async def create_data_group(auth_claims: dict[str, Any]):
         data_group_name = body.get("data_group_name", None)
         if not str(data_group_name or "").strip():
             raise AccessControlError("Data group name is required", status_code=400)
+        description = str(body.get("description") or "").strip()
+        if len(description) > 500:
+            raise AccessControlError(
+                "Data group description must be 500 characters or fewer",
+                status_code=400,
+            )
         _, team = _require_team_access(
             auth_claims, str(team_id or ""), permission="Manage team data groups"
         )
@@ -14735,7 +14741,7 @@ async def create_data_group(auth_claims: dict[str, Any]):
             team=team,
         )
         result, data_group_id = insert_data_group(
-            str(data_group_name).strip(), users_id, access_mode
+            str(data_group_name).strip(), users_id, access_mode, description
         )
         data_group_team = team.get("data_group_id")
         if data_group_team:
@@ -14756,6 +14762,11 @@ async def get_data_group_by_team(auth_claims: dict[str, Any]):
         team_id = body.get("team_id", None)
         _, team = _require_team_access(auth_claims, str(team_id or ""))
         data_group_team = team.get("data_group_id") or []
+        try:
+            content_counts = await _data_group_content_counts(str(team_id or ""))
+        except Exception:
+            current_app.logger.exception("Unable to load Data Group content counts")
+            content_counts = {}
         data_group = []
         for data_group_id in data_group_team:
             data_group_info = get_data_group_by_id(str(data_group_id))
@@ -14773,6 +14784,12 @@ async def get_data_group_by_team(auth_claims: dict[str, Any]):
             data_group_info["publication_version"] = int(
                 data_group_info.get("publication_version") or 0
             )
+            data_group_info["description"] = str(
+                data_group_info.get("description") or ""
+            )
+            data_group_info["content_count"] = content_counts.get(
+                str(data_group_id), 0
+            )
             data_group_info.pop("publication_history", None)
             if data_group_info["user_id"] != []:
                 user_list = []
@@ -14785,6 +14802,153 @@ async def get_data_group_by_team(auth_claims: dict[str, Any]):
         return jsonify({"result": data_group}), 200
     except Exception as error_txt:
         return error_response(error_txt, "/get_data_group_by_team")
+
+
+def _data_group_document_status(raw_status: Any, indexed_at: str | None) -> str:
+    if indexed_at:
+        return "ready"
+    status = str(raw_status or "").strip().lower()
+    if status in {"pass", "indexed", "ready"}:
+        return "ready"
+    if status in {"failed", "error"}:
+        return "failed"
+    if status == "duplicate":
+        return "duplicate"
+    return "processing"
+
+
+async def _data_group_knowledge_contents(
+    team_id: str, data_group_id: str
+) -> list[dict[str, Any]]:
+    documents = []
+    team_prefix = f"{team_id}/"
+    stored_documents = await _knowledge_store().list("team", prefix=team_prefix)
+    matching_documents = [
+        item
+        for item in stored_documents
+        if data_group_id
+        in set(filter(None, str(item.tags.get("data_groups", "")).split("/")))
+    ]
+    storage_paths = [str(item.key) for item in matching_documents]
+    try:
+        indexed_times = await asyncio.to_thread(
+            latest_indexed_times,
+            "team",
+            storage_paths,
+            team_id=team_id,
+        )
+    except Exception:
+        current_app.logger.exception("Unable to load Data Group indexing times")
+        indexed_times = {}
+    for item in matching_documents:
+        indexed_at = indexed_times.get(str(item.key))
+        documents.append(
+            {
+                "id": f"document:{item.key}",
+                "name": str(item.key).removeprefix(team_prefix),
+                "source_type": "document",
+                "status": _data_group_document_status(
+                    item.tags.get("status"), indexed_at
+                ),
+                "size": int(item.size or 0),
+                "pages": None,
+                "updated_at": (
+                    item.last_modified.isoformat() if item.last_modified else None
+                ),
+                "indexed_at": indexed_at,
+            }
+        )
+
+    web_sources: dict[str, dict[str, Any]] = {}
+    for item in await _knowledge_store().list("web_team", prefix=team_prefix):
+        if str(item.tags.get("status") or "").strip().lower() not in {
+            "",
+            "indexed",
+        }:
+            continue
+        group_ids = set(
+            filter(None, str(item.tags.get("data_groups", "")).split("/"))
+        )
+        if data_group_id not in group_ids:
+            continue
+        source_url = _web_source_from_key(str(item.key), team_id)
+        source = web_sources.setdefault(
+            source_url,
+            {
+                "id": f"website:{source_url}",
+                "name": source_url,
+                "source_type": "website",
+                "status": "ready",
+                "size": 0,
+                "pages": 0,
+                "updated_at": None,
+                "indexed_at": None,
+            },
+        )
+        source["pages"] += 1
+        source["size"] += int(item.size or 0)
+        modified = item.last_modified.isoformat() if item.last_modified else None
+        if modified and (
+            source["updated_at"] is None or modified > source["updated_at"]
+        ):
+            source["updated_at"] = modified
+            source["indexed_at"] = modified
+
+    return sorted(
+        [*documents, *web_sources.values()],
+        key=lambda item: (str(item["source_type"]), str(item["name"]).lower()),
+    )
+
+
+async def _data_group_content_counts(team_id: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    team_prefix = f"{team_id}/"
+    for item in await _knowledge_store().list("team", prefix=team_prefix):
+        for group_id in set(
+            filter(None, str(item.tags.get("data_groups", "")).split("/"))
+        ):
+            counts[group_id] = counts.get(group_id, 0) + 1
+
+    web_sources_by_group: dict[str, set[str]] = {}
+    for item in await _knowledge_store().list("web_team", prefix=team_prefix):
+        if str(item.tags.get("status") or "").strip().lower() not in {
+            "",
+            "indexed",
+        }:
+            continue
+        source_url = _web_source_from_key(str(item.key), team_id)
+        for group_id in set(
+            filter(None, str(item.tags.get("data_groups", "")).split("/"))
+        ):
+            web_sources_by_group.setdefault(group_id, set()).add(source_url)
+    for group_id, sources in web_sources_by_group.items():
+        counts[group_id] = counts.get(group_id, 0) + len(sources)
+    return counts
+
+
+@bp.get("/teams/<team_id>/data-groups/<data_group_id>/contents")
+@authenticated
+async def get_data_group_contents(
+    auth_claims: dict[str, Any], team_id: str, data_group_id: str
+):
+    try:
+        _actor, team = _require_team_access(
+            auth_claims, team_id, permission="Manage team data groups"
+        )
+        if data_group_id not in {
+            str(item) for item in (team.get("data_group_id") or [])
+        }:
+            raise AccessControlError(
+                "Data group does not belong to this team", status_code=404
+            )
+        if not get_data_group_by_id(data_group_id):
+            raise AccessControlError("Data group not found", status_code=404)
+        contents = await _data_group_knowledge_contents(team_id, data_group_id)
+        return jsonify({"items": contents, "total": len(contents)}), 200
+    except Exception as error_txt:
+        return error_response(
+            error_txt, "/teams/<team_id>/data-groups/<data_group_id>/contents"
+        )
 
 
 @bp.patch("/teams/<team_id>/data-groups/<data_group_id>/publication")
@@ -14883,6 +15047,12 @@ async def edit_data_group(auth_claims: dict[str, Any]):
         body = await request.get_json()
         data_group_id = body.get("data_group_id", None)
         data_group_name = body.get("data_group_name", None)
+        description = str(body.get("description") or "").strip()
+        if len(description) > 500:
+            raise AccessControlError(
+                "Data group description must be 500 characters or fewer",
+                status_code=400,
+            )
         team = get_team_by_data_group_id(str(data_group_id or ""))
         if not team:
             raise AccessControlError("Data group does not belong to an active team", status_code=404)
@@ -14894,7 +15064,13 @@ async def edit_data_group(auth_claims: dict[str, Any]):
             users_id=body.get("users_id", []),
             team=team,
         )
-        update_data_group(data_group_id, data_group_name, users_id, access_mode)
+        update_data_group(
+            data_group_id,
+            data_group_name,
+            users_id,
+            access_mode,
+            description,
+        )
         return jsonify({"success": f"Edit data group success"}), 200
     except Exception as error_txt:
         return error_response(error_txt, "/edit_data_group")
