@@ -712,7 +712,8 @@ async def test_chat_prompt_template_concat(client, snapshot):
     result = await response.get_json()
     prompt = result["context"]["thoughts"][3]["description"][0]["content"]
     assert prompt.startswith("You are an intelligent assistant")
-    assert prompt.endswith("Meow like a cat.")
+    assert "Meow like a cat." in prompt
+    assert "fenced Markdown code block" in prompt
     snapshot.assert_match(json.dumps(result, indent=4), "result.json")
 
 
@@ -730,7 +731,8 @@ async def test_ask_prompt_template_concat(client, snapshot):
     assert response.status_code == 200
     result = await response.get_json()
     assert result["context"]["thoughts"][2]["description"][0]["content"].startswith("You are an intelligent assistant")
-    assert result["context"]["thoughts"][2]["description"][0]["content"].endswith("Meow like a cat.")
+    assert "Meow like a cat." in result["context"]["thoughts"][2]["description"][0]["content"]
+    assert "fenced Markdown code block" in result["context"]["thoughts"][2]["description"][0]["content"]
     snapshot.assert_match(json.dumps(result, indent=4), "result.json")
 
 

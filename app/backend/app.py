@@ -2620,6 +2620,7 @@ async def _execute_ask_request(
     context: dict[str, Any],
 ) -> dict[str, Any]:
     agent_id = request_json.get("agent_id")
+    context.setdefault("overrides", {})["_markdown_ui_response"] = True
     context["auth_claims"] = _authorized_request_claims(
         request_json, auth_claims, agent_id=agent_id
     )
@@ -3221,6 +3222,7 @@ async def _execute_chat_request(
     context: dict[str, Any],
 ) -> dict[str, Any]:
     agent_id = request_json.get("agent_id")
+    context.setdefault("overrides", {})["_markdown_ui_response"] = True
     team_id = request_json.get("team_id")
     context["auth_claims"] = _authorized_request_claims(
         request_json, auth_claims, agent_id=agent_id
@@ -4111,6 +4113,7 @@ async def chat_stream(auth_claims: dict[str, Any]):
         return jsonify({"error": "request must be json"}), 415
     request_json = await request.get_json()
     context = request_json.get("context", {})
+    context.setdefault("overrides", {})["_markdown_ui_response"] = True
     base_prompt_template = str((context.get("overrides") or {}).get("prompt_template") or "")
     team_id = request_json.get("team_id")
     agent_id = request_json.get("agent_id")
@@ -13280,6 +13283,7 @@ async def run_agent_playground(
             "minimum_search_score": config.get("min_search_score", 0),
             "max_tokens": config.get("max_tokens", 1024),
             **({"seed": config.get("seed")} if config.get("seed") is not None else {}),
+            "_markdown_ui_response": True,
         }
         context = {
             "auth_claims": trusted_claims,

@@ -641,6 +641,7 @@ async def test_playground_runs_team_draft_with_server_safe_tool_policy(client, m
     assert payload["diagnostics"]["configuration"]["prompt_revision"]
     assert payload["diagnostics"]["configuration"]["model"] == "test-model"
     assert captured["agent_document"] is agent
+    assert captured["overrides"]["_markdown_ui_response"] is True
     assert captured["allow_draft"] is True
     assert captured["allowed_risk_levels"] == frozenset({"read", "render", "write"})
     assert captured["allowed_write_source_prefixes"] == frozenset({"mail"})

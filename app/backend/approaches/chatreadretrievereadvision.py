@@ -198,6 +198,7 @@ class ChatReadRetrieveReadVisionApproach(ChatApproach):
                 "image_sources": prompt_image_sources,
                 "has_user_attachments": bool(overrides.get("_image_attachments")),
                 "has_temporary_attachments": bool(overrides.get("_temporary_attachment_sources")),
+                "markdown_ui_response": overrides.get("_markdown_ui_response") is True,
             },
         )
 

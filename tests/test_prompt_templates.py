@@ -87,3 +87,35 @@ def test_default_answer_prompts_are_product_neutral():
         assert "exclusions for prescriptions" not in rendered
         assert "which pharmacies" not in rendered
         assert "over-the-counter medication" not in rendered
+
+
+def test_answer_prompts_add_technical_fences_only_for_ui_responses():
+    manager = PromptyManager()
+    prompt_data = {
+        "override_prompt": "",
+        "injected_prompt": "",
+        "has_temporary_attachments": False,
+        "include_follow_up_questions": False,
+        "past_messages": [],
+        "user_query": "Show a SQL query",
+        "text_sources": ["schema.txt: approved schema"],
+        "image_sources": [],
+        "has_user_attachments": False,
+    }
+
+    for prompt_name in (
+        "chat_answer_question.prompty",
+        "ask_answer_question.prompty",
+        "chat_answer_question_vision.prompty",
+        "ask_answer_question_vision.prompty",
+    ):
+        prompt = manager.load_prompt(prompt_name)
+        ui_messages = manager.render_prompt(
+            prompt, {**prompt_data, "markdown_ui_response": True}
+        )
+        api_messages = manager.render_prompt(
+            prompt, {**prompt_data, "markdown_ui_response": False}
+        )
+
+        assert "fenced Markdown code block" in str(ui_messages)
+        assert "fenced Markdown code block" not in str(api_messages)

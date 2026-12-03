@@ -3797,3 +3797,33 @@ description and compare the Details inventory with Team Knowledge uploads and
 an indexed website. The App-only development deployment completed successfully;
 App, Line Bridge, Docling, and GPUStack are healthy, and the live/readiness
 endpoints return `alive`/`ready` with no App error in the post-start log window.
+
+## 2026-12-03: Shared technical-answer blocks in Chat and Playground
+
+Chat and Agent Playground now use one shared Markdown renderer for technical
+answers. Fenced code, shell/PowerShell commands, SQL, JSON, YAML, configuration,
+and multi-line output render in labelled, horizontally scrollable blocks with
+syntax highlighting and an accessible per-block Copy/Copied control. Short
+inline identifiers remain inline, unknown language tags fall back to a safe
+plain-text block, and external links retain safe new-tab behavior.
+
+The Chat answer pipeline no longer removes every fenced block while hiding a
+chart payload. It removes explicit `chart-spec` blocks and JSON only when it
+has the chart `option` and `height` shape, so ordinary SQL/JSON/code reaches the
+renderer. Fenced and inline code is masked during HTML sanitization, restored
+only as Markdown code, and then escaped by React; this preserves examples such
+as HTML/XML without weakening raw-answer sanitization.
+
+Ask, Chat, streaming Chat, and Playground add UI-only output guidance requesting
+accurately tagged Markdown fences for technical content. Agent Invocation API
+requests do not receive that guidance, preserving raw JSON/SQL response
+contracts for programmatic clients. The service-free regression passes (`1443
+passed`, `1 deselected` for the known image-only PDF fixture), focused Ruff and
+Python compilation pass, and snapshot changes are limited to the intentional
+UI prompt contract. TypeScript and the production build pass. The App-only
+development deployment completed without rebuilding GPUStack; App, Line Bridge,
+Docling, and GPUStack are healthy, liveness is `alive`, readiness is `ready`,
+and no App error was logged in the post-start interval. Browser acceptance
+should verify SQL, Bash, JSON, inline code, unknown-language fallback,
+Copy/Copied state, normal chart rendering, and the same behavior in both Chat
+and Playground.

@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import { Stack, IconButton } from "@fluentui/react";
 import { useTranslation } from "react-i18next";
 import DOMPurify from "dompurify";
-import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeRaw from "rehype-raw";
@@ -39,6 +38,7 @@ import ThumbDownOffAltIcon from "@mui/icons-material/ThumbDownOffAlt";
 import ThumbDownAltIcon from "@mui/icons-material/ThumbDownAlt";
 import DownloadIcon from "@mui/icons-material/Download";
 import { EvidenceMatrixExport } from "./EvidenceMatrixExport";
+import { MarkdownContent } from "../MarkdownContent";
 
 interface Props {
     answer: ChatAppResponse;
@@ -96,6 +96,47 @@ const normalizeMarkdownTableSeparators = (markdown: string): string => {
     return lines.join("\n");
 };
 
+export const stripChartSpec = (html: string, streaming: boolean): { result: string; isGenerating: boolean } => {
+    let result = html.replace(/```chart-spec\s*[\s\S]*?```/gi, "");
+    result = result.replace(/```json\s*([\s\S]*?)```/gi, (block, content: string) =>
+        /"option"\s*:/.test(content) && /"height"\s*:/.test(content) ? "" : block
+    );
+    let isGenerating = false;
+
+    if (streaming) {
+        const jsonStartIdx = result.search(/\{\s*\n?\s*"option"\s*:/);
+        if (jsonStartIdx !== -1) {
+            result = result.substring(0, jsonStartIdx).trimEnd();
+            isGenerating = true;
+        }
+    } else {
+        if (result.includes('"option"') && result.includes('"height"')) {
+            result = result.replace(/\{\s*\n?\s*"option"\s*:[\s\S]*?"height"\s*:\s*\d+\s*\n?\s*\}/g, "");
+        }
+        if (result.includes('"option"')) {
+            result = result.replace(/\{[\s\S]*?"option"\s*:[\s\S]*$/g, "");
+        }
+    }
+    return { result: result.trim(), isGenerating };
+};
+
+const sanitizeMarkdownPreservingCode = (markdown: string): string => {
+    const protectedSegments: string[] = [];
+    const protect = (segment: string) => {
+        const token = `NEXORA_PROTECTED_CODE_${protectedSegments.length}_TOKEN`;
+        protectedSegments.push(segment);
+        return token;
+    };
+    const masked = markdown
+        .replace(/```[\s\S]*?(?:```|$)/g, protect)
+        .replace(/`[^`\n]+`/g, protect);
+    let sanitized = DOMPurify.sanitize(masked);
+    protectedSegments.forEach((segment, index) => {
+        sanitized = sanitized.replace(`NEXORA_PROTECTED_CODE_${index}_TOKEN`, segment);
+    });
+    return sanitized;
+};
+
 export const Answer = ({
     answer,
     index,
@@ -121,32 +162,8 @@ export const Answer = ({
     // ⭐ CHART CAPABILITY: strip chart spec ออกจากข้อความก่อน sanitize
     //    ซ่อน raw JSON spec เสมอ — ระหว่าง streaming ถ้าตรวจพบ JSON กำลังถูกพิมพ์
     //    ให้ซ่อนทั้งหมดตั้งแต่ { แรก และแสดง placeholder แทน
-    const stripChartSpec = (html: string, streaming: boolean): { result: string; isGenerating: boolean } => {
-        // strip code fence blocks (```chart-spec / ```json)
-        let result = html.replace(/```(?:chart-spec|json)?[\s\S]*?```/g, "");
-        let isGenerating = false;
-
-        if (streaming) {
-            // ระหว่าง streaming: ถ้าเจอ { ที่มี "option" ตามมา (แม้ยังไม่ปิด) → ซ่อนทั้งหมดแทน
-            const jsonStartIdx = result.search(/\{\s*\n?\s*"option"\s*:/);
-            if (jsonStartIdx !== -1) {
-                result = result.substring(0, jsonStartIdx).trimEnd();
-                isGenerating = true;
-            }
-        } else {
-            // หลัง streaming จบ: strip bare JSON block ที่มี "option" และ "height"
-            if (result.includes('"option"') && result.includes('"height"')) {
-                result = result.replace(/\{\s*\n?\s*"option"\s*:[\s\S]*?"height"\s*:\s*\d+\s*\n?\s*\}/g, "");
-            }
-            // กรณี JSON ยังค้างอยู่โดยไม่มี height (parse ล้มเหลว) → ซ่อน
-            if (result.includes('"option"')) {
-                result = result.replace(/\{[\s\S]*?"option"\s*:[\s\S]*$/g, "");
-            }
-        }
-        return { result: result.trim(), isGenerating };
-    };
     const { result: answerWithoutChartSpec, isGenerating: isGeneratingChart } = stripChartSpec(parsedAnswer.answerHtml, isStreaming);
-    const sanitizedAnswerHtml = DOMPurify.sanitize(normalizeMarkdownTableSeparators(answerWithoutChartSpec));
+    const sanitizedAnswerHtml = sanitizeMarkdownPreservingCode(normalizeMarkdownTableSeparators(answerWithoutChartSpec));
     // Do not append Markdown hard-break spaces to every line. A hard break on
     // table header/separator rows prevents remark-gfm from recognizing tables.
     const markdownReady = normalizeMathMarkdown(sanitizedAnswerHtml);
@@ -267,8 +284,7 @@ export const Answer = ({
             <Stack.Item grow>
                 <div className={styles.answerText}>
                     {/* <ReactMarkdown children={sanitizedAnswerHtml} rehypePlugins={[rehypeRaw]} remarkPlugins={[remarkGfm]} /> */}
-                    <ReactMarkdown
-                        children={markdownReady}
+                    <MarkdownContent
                         rehypePlugins={[rehypeRaw, [rehypeKatex, { strict: false, throwOnError: false }]]}
                         remarkPlugins={[remarkGfm, remarkMath]}
                         components={{
@@ -349,7 +365,9 @@ export const Answer = ({
                                 />
                             )
                         }}
-                    />
+                    >
+                        {markdownReady}
+                    </MarkdownContent>
                 </div>
                 {answer.context?.evidence_matrix?.enabled && (
                     <EvidenceMatrixExport

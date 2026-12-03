@@ -107,6 +107,7 @@ class ChatReadRetrieveReadApproach(ChatApproach):
                 "user_query": original_user_query,
                 "text_sources": extra_info.data_points.text,
                 "has_temporary_attachments": bool(overrides.get("_temporary_attachment_sources")),
+                "markdown_ui_response": overrides.get("_markdown_ui_response") is True,
             },
         )
 

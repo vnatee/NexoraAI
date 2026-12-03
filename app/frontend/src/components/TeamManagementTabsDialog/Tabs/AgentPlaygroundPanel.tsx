@@ -31,8 +31,7 @@ import {
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import ScienceOutlinedIcon from "@mui/icons-material/ScienceOutlined";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { MarkdownContent } from "../../MarkdownContent";
 import { useMsal } from "@azure/msal-react";
 import {
     Agent,
@@ -558,7 +557,7 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, disabled
                                     }}
                                 >
                                     {message.role === "assistant" ? (
-                                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
+                                        <MarkdownContent>{message.content}</MarkdownContent>
                                     ) : (
                                         <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>{message.content}</Typography>
                                     )}

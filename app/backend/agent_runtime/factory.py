@@ -450,6 +450,12 @@ Use search_web only for current public information within the configured domains
 Azure-to-Draw.io rules:
 When the user asks for an Azure diagram, first collect the requested Azure inventory. Then call Draw.io search_shapes using the exact distinct Azure service names and use the returned Azure-library style strings for resource nodes. Prefer Azure matches over similarly named AWS or generic shapes, put each resource name below its icon, and use a labelled generic box only when no icon is found. Finally call create_diagram using XML so NexoraAI can expose a downloadable .drawio file; do not merely print XML in the answer. Preserve each Azure resource ID as a custom mxCell attribute. Use solid connectors for relationships evidenced by resource IDs or returned properties. Azure inventory may not expose a complete dependency graph; when explicit links are absent, draw only reasonable conventional architecture links as dashed connectors labelled inferred, include a legend, and clearly distinguish them from observed relationships. Do not refuse to draw all connectors solely because explicit dependency data is incomplete. In the written summary, format Markdown tables with a single short separator row such as `| --- | --- |`; never size separator dashes to match cell content."""
 
+    if overrides.get("_markdown_ui_response") is True:
+        effective_system_prompt = f"""{effective_system_prompt}
+
+Technical response formatting:
+When the answer contains executable code, shell or PowerShell commands, SQL queries, JSON, YAML, configuration, or multi-line logs/output, put each technical item in a fenced Markdown code block with an accurate language tag. Use inline code only for short identifiers or commands inside prose. Do not put ordinary prose in code fences."""
+
     return AgentRuntime(
         completion_factory,
         registry,
