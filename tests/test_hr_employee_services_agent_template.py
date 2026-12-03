@@ -40,6 +40,7 @@ def test_hr_employee_services_template_is_rag_only_and_privacy_preserving():
         "llm_profile_id": "system",
         "agent_mode": "agentic",
         "uses_knowledge": True,
+            "requires_data_group_assignment": False,
         "declared_tools": [],
     }
 

@@ -143,6 +143,8 @@ export type ChatAppResponse = {
     delta: ResponseMessage;
     context: ResponseContext;
     session_state: any;
+    agent_id?: string;
+    agent_name?: string;
 };
 
 export type ChatAppRequestContext = {
@@ -976,6 +978,8 @@ export interface AgentConfig {
     agent_mode?: "knowledge" | "agentic";
     image_input_enabled?: boolean;
     document_attachments_enabled?: boolean;
+    knowledge_scope_mode?: "agent_managed" | "user_selectable";
+    knowledge_data_group_ids?: string[];
     tool_settings?: AgentToolSettings;
     guardrails?: AgentGuardrailPolicy;
     appearance?: AgentAppearance;
@@ -1234,6 +1238,8 @@ export interface AgentConf {
     agent_mode?: "knowledge" | "agentic";
     image_input_enabled?: boolean;
     document_attachments_enabled?: boolean;
+    knowledge_scope_mode?: "agent_managed" | "user_selectable";
+    knowledge_data_group_ids?: string[];
     tool_settings?: AgentToolSettings;
     guardrails?: AgentGuardrailPolicy;
     appearance?: AgentAppearance;

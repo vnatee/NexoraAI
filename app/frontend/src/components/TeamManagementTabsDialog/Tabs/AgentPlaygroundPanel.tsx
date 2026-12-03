@@ -96,6 +96,7 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, disabled
     const conversationEndRef = useRef<HTMLDivElement | null>(null);
 
     const isDraft = agent?.lifecycle_status === "draft";
+    const isAgentManagedKnowledge = agent?.config?.knowledge_scope_mode === "agent_managed";
     const usesAgenticMode = appConfig?.agentModePolicy === "agentic"
         || (appConfig?.agentModePolicy === "per_agent" && agent?.config?.agent_mode === "agentic");
     const selectedProfileId = agent?.config?.llm_profile_id ?? "system";
@@ -147,7 +148,12 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, disabled
         getToken(instance)
             .then(token => token ? getEffectiveAccess(teamId, token, agent._id) : null)
             .then(result => {
-                if (!cancelled && result) setAccess(result);
+                if (!cancelled && result) {
+                    setAccess(result);
+                    if (isAgentManagedKnowledge) {
+                        setSelectedDataGroupIds(result.selected_data_group_ids);
+                    }
+                }
             })
             .catch(reason => {
                 if (!cancelled) setError(reason instanceof Error ? reason.message : "Unable to load Playground data access");
@@ -155,7 +161,7 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, disabled
         return () => {
             cancelled = true;
         };
-    }, [agent?._id, instance, isDraft, teamId]);
+    }, [agent?._id, instance, isAgentManagedKnowledge, isDraft, teamId]);
 
     useEffect(() => {
         conversationEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -416,6 +422,7 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, disabled
                                     <Select
                                         multiple
                                         label="Data Groups"
+                                        disabled={isAgentManagedKnowledge}
                                         value={selectedDataGroupIds}
                                         onChange={event => setSelectedDataGroupIds(event.target.value as string[])}
                                         renderValue={() => selectedGroupNames.join(", ") || "None"}
@@ -428,6 +435,11 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, disabled
                                         ))}
                                     </Select>
                                 </FormControl>
+                                {isAgentManagedKnowledge && (
+                                    <Alert severity="info">
+                                        These Data Groups are managed by the Agent and cannot be changed in Playground. Your own access permission is still required.
+                                    </Alert>
+                                )}
                                 {selectedScopes.length === 0 && selectedDataGroupIds.length === 0 && (
                                     <Alert severity="warning">Select at least one Knowledge scope before testing retrieval.</Alert>
                                 )}

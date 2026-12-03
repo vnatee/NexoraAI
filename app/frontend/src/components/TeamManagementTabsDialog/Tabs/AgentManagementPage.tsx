@@ -30,7 +30,9 @@ import {
     Select,
     Tab,
     Tabs,
-    Tooltip
+    Tooltip,
+    Checkbox,
+    ListItemText
 } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import DeleteIcon from "@mui/icons-material/Delete";
@@ -68,6 +70,7 @@ import {
     MessagingConnection,
     MessagingBindingData,
     IntegrationConnectionSummary,
+    DataGroupDisplay,
     get_audio_options,
     publish_agent_revision
 } from "../../../api";
@@ -108,11 +111,12 @@ import {
     listAvailableMCPServersApi,
     listIntegrationConnectionsApi,
     publish_agent_catalog,
-    test_db_connection
-    ,get_messaging_connections, get_messaging_bindings, save_messaging_binding, delete_messaging_binding,
+    test_db_connection,
+    get_messaging_connections, get_messaging_bindings, save_messaging_binding, delete_messaging_binding,
     get_business_document_connections, get_business_document_bindings,
     save_business_document_binding, delete_business_document_binding,
-    get_teams
+    get_teams,
+    get_data_group_by_team
 } from "../../../api/api";
 
 const DEFAULT_TOOL_POLICY = {
@@ -881,6 +885,8 @@ export function AgentDialog({
     const [audioProfiles, setAudioProfiles] = useState<Array<{ profile_id: string; name: string; supports_input: boolean; supports_output: boolean; is_default: boolean }>>([]);
     const [mcpServers, setMcpServers] = useState<ManagedMCPServer[]>([]);
     const [webSearchConnections, setWebSearchConnections] = useState<IntegrationConnectionSummary[]>([]);
+    const [knowledgeDataGroups, setKnowledgeDataGroups] = useState<DataGroupDisplay[]>([]);
+    const [knowledgeDataGroupsLoading, setKnowledgeDataGroupsLoading] = useState(false);
     const [webSearchConfigured, setWebSearchConfigured] = useState(false);
     const [webSearchProvider, setWebSearchProvider] = useState<string | null>(null);
 
@@ -924,6 +930,28 @@ export function AgentDialog({
             .catch(error => console.error("load Agent integrations failed", error));
     }, [open, instance, teamId, agent?._id]);
 
+    useEffect(() => {
+        if (!open || !teamId || templateOnly) {
+            setKnowledgeDataGroups([]);
+            return;
+        }
+        let cancelled = false;
+        setKnowledgeDataGroupsLoading(true);
+        getToken(instance)
+            .then(token => token ? get_data_group_by_team(teamId, token) : [])
+            .then(groups => {
+                if (!cancelled) setKnowledgeDataGroups(Array.isArray(groups) ? groups : []);
+            })
+            .catch(error => {
+                console.error("load Agent Knowledge Data Groups failed", error);
+                if (!cancelled) setKnowledgeDataGroups([]);
+            })
+            .finally(() => {
+                if (!cancelled) setKnowledgeDataGroupsLoading(false);
+            });
+        return () => { cancelled = true; };
+    }, [open, instance, teamId, templateOnly]);
+
     const [agentName, setAgentName] = useState("");
 
     const EMPTY_PROMPT: Prompt = {
@@ -945,6 +973,8 @@ export function AgentDialog({
         agent_mode: "knowledge",
         image_input_enabled: false,
         document_attachments_enabled: true,
+        knowledge_scope_mode: templateOnly ? "user_selectable" : "agent_managed",
+        knowledge_data_group_ids: [],
         tool_settings: { ...DEFAULT_AGENT_TOOL_SETTINGS },
         guardrails: { ...DEFAULT_GUARDRAILS }
     });
@@ -1144,6 +1174,8 @@ export function AgentDialog({
                 agent_mode: agentConfig.agent_mode ?? "knowledge",
                 image_input_enabled: agentConfig.image_input_enabled ?? false,
                 document_attachments_enabled: agentConfig.document_attachments_enabled ?? true,
+                knowledge_scope_mode: agentConfig.knowledge_scope_mode ?? "user_selectable",
+                knowledge_data_group_ids: agentConfig.knowledge_data_group_ids ?? [],
                 tool_settings: {
                     ...DEFAULT_AGENT_TOOL_SETTINGS,
                     ...(agentConfig.tool_settings ?? {}),
@@ -1168,6 +1200,8 @@ export function AgentDialog({
                 agent_mode: "knowledge",
                 image_input_enabled: false,
                 document_attachments_enabled: true,
+                knowledge_scope_mode: templateOnly ? "user_selectable" : "agent_managed",
+                knowledge_data_group_ids: [],
                 tool_settings: { ...DEFAULT_AGENT_TOOL_SETTINGS },
                 guardrails: { ...DEFAULT_GUARDRAILS }
             });
@@ -1195,6 +1229,9 @@ export function AgentDialog({
         lifecycle_status: agent?.lifecycle_status,
         revision_of: agent?.revision_of
     });
+    const knowledgeScopeError = !templateOnly && config.knowledge_scope_mode === "agent_managed" && (config.knowledge_data_group_ids?.length ?? 0) === 0
+        ? "Select at least one Data Group for Agent-managed Knowledge."
+        : "";
     const selectAgentIcon = (file?: File) => {
         if (!file) return;
         if (file.size > 2 * 1024 * 1024) {
@@ -1216,6 +1253,10 @@ export function AgentDialog({
     const expandedPromptDefinition = PROMPT_FIELDS.find(field => field.key === expandedPromptField);
 
     const handleTabChange = async (_event: React.SyntheticEvent, value: "info" | "integrations" | "playground") => {
+        if (value !== "info" && knowledgeScopeError) {
+            showNotification(knowledgeScopeError, "warning");
+            return;
+        }
         if (value === "playground" && !isCreate && isDraft && !isViewMode) {
             if (!agentName.trim()) {
                 showNotification("Enter an Agent name before opening Playground", "warning");
@@ -1415,6 +1456,84 @@ export function AgentDialog({
                                     <MenuItem value="knowledge">Knowledge Agent (RAG)</MenuItem>
                                     <MenuItem value="agentic">Agentic Agent (Tools &amp; Workflows)</MenuItem>
                                 </TextField>
+                                {!templateOnly && <Accordion variant="outlined" disableGutters defaultExpanded={isCreate}>
+                                    <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                                        <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1} width="100%" pr={1}>
+                                            <Box>
+                                                <Typography fontWeight={600}>Knowledge scope</Typography>
+                                                <Typography variant="caption" color="text.secondary">
+                                                    {config.knowledge_scope_mode === "agent_managed"
+                                                        ? "Data Groups are selected automatically when this Agent runs."
+                                                        : "End users choose authorized Data Groups in Chat."}
+                                                </Typography>
+                                            </Box>
+                                            <Chip
+                                                size="small"
+                                                color={config.knowledge_scope_mode === "agent_managed" ? "primary" : "default"}
+                                                label={config.knowledge_scope_mode === "agent_managed" ? "Agent-managed" : "User-selectable"}
+                                            />
+                                        </Stack>
+                                    </AccordionSummary>
+                                    <AccordionDetails>
+                                        <Stack spacing={2}>
+                                            <TextField
+                                                select
+                                                size="small"
+                                                label="Data Group selection"
+                                                disabled={isFieldDisabled}
+                                                value={config.knowledge_scope_mode ?? "user_selectable"}
+                                                onChange={event => {
+                                                    const next = event.target.value as "agent_managed" | "user_selectable";
+                                                    setConfig({
+                                                        ...config,
+                                                        knowledge_scope_mode: next,
+                                                        knowledge_data_group_ids: next === "agent_managed" ? (config.knowledge_data_group_ids ?? []) : []
+                                                    });
+                                                }}
+                                                helperText="Agent assignment selects Knowledge but never grants Data Group access to a user."
+                                            >
+                                                <MenuItem value="agent_managed">Agent-managed — use assigned Data Groups automatically</MenuItem>
+                                                <MenuItem value="user_selectable">User-selectable — let users choose authorized Data Groups</MenuItem>
+                                            </TextField>
+                                            {config.knowledge_scope_mode === "agent_managed" && <>
+                                                <FormControl fullWidth size="small" error={Boolean(knowledgeScopeError)}>
+                                                    <InputLabel>Assigned Data Groups</InputLabel>
+                                                    <Select
+                                                        multiple
+                                                        label="Assigned Data Groups"
+                                                        disabled={isFieldDisabled || knowledgeDataGroupsLoading}
+                                                        value={config.knowledge_data_group_ids ?? []}
+                                                        onChange={event => setConfig({
+                                                            ...config,
+                                                            knowledge_data_group_ids: event.target.value as string[]
+                                                        })}
+                                                        renderValue={selected => selected
+                                                            .map(id => knowledgeDataGroups.find(group => group._id === id)?.name ?? id)
+                                                            .join(", ")}
+                                                    >
+                                                        {knowledgeDataGroups.map(group => (
+                                                            <MenuItem key={group._id} value={group._id}>
+                                                                <Checkbox checked={(config.knowledge_data_group_ids ?? []).includes(group._id)} />
+                                                                <ListItemText
+                                                                    primary={group.name}
+                                                                    secondary={group.access_mode === "selected_users" ? "Selected users" : "Whole Team"}
+                                                                />
+                                                            </MenuItem>
+                                                        ))}
+                                                    </Select>
+                                                </FormControl>
+                                                {knowledgeDataGroupsLoading && <Typography variant="caption" color="text.secondary">Loading Team Data Groups…</Typography>}
+                                                {!knowledgeDataGroupsLoading && knowledgeDataGroups.length === 0 && (
+                                                    <Alert severity="warning">Create a Team Data Group before using Agent-managed Knowledge.</Alert>
+                                                )}
+                                                {knowledgeScopeError && <Alert severity="warning">{knowledgeScopeError}</Alert>}
+                                                <Alert severity="info">
+                                                    At runtime, InsightSphere uses these Data Groups only when the signed-in user is authorized for every one. Unauthorized users will not see this Agent.
+                                                </Alert>
+                                            </>}
+                                        </Stack>
+                                    </AccordionDetails>
+                                </Accordion>}
                                 <Accordion variant="outlined" disableGutters>
                                     <AccordionSummary expandIcon={<ExpandMoreIcon />}>
                                         <Box>
@@ -3150,7 +3269,7 @@ export function AgentDialog({
                 {isDraft && !isViewMode ? (
                     <Button
                         variant="contained"
-                        disabled={!agentName.trim() || isSaving || creatingDraft}
+                        disabled={!agentName.trim() || Boolean(knowledgeScopeError) || isSaving || creatingDraft}
                         onClick={() => onFinishDraft?.(currentAgent())}
                     >
                         {loading ? (isRevision ? "Publishing..." : "Finishing...") : (isRevision ? "Publish changes" : "Finish setup")}
@@ -3158,7 +3277,7 @@ export function AgentDialog({
                 ) : !isViewMode && (activeTab !== "integrations" || integrationSection === "mcp") && (
                     <Button
                         variant="contained"
-                        disabled={!agentName.trim() || isSaving || creatingDraft}
+                        disabled={!agentName.trim() || Boolean(knowledgeScopeError) || isSaving || creatingDraft}
                         onClick={() => onSave(currentAgent())}
                     >
                         {loading ? "Saving..." : "Save"}

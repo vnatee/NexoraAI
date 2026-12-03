@@ -288,12 +288,15 @@ export const QuestionInput = ({
                 evidenceMatrix,
                 attachmentEvidenceScope
             }, preparedAudio);
+            // Clear accepted text immediately. The request may continue
+            // streaming for a long time, but the composer should already be
+            // ready for the next turn.
+            if (clearOnSend) setQuestion("");
             await sendResult;
             setAttachments([]);
             setDocuments([]);
             setAudioDrafts([]);
             setEvidenceMatrix(false);
-            if (clearOnSend) setQuestion("");
         } catch (error) {
             if (conversationIdRef.current === conversationId) {
                 setAttachmentError(error instanceof Error ? error.message : "Unable to prepare document attachments.");

@@ -850,6 +850,18 @@ def _validate_agent_model_config(config: object) -> dict[str, Any]:
         raise ValueError("Image input requires an LLM profile with Supports image / vision input enabled")
     if image_input_enabled and agent_mode == AGENTIC_MODE:
         raise ValueError("Image input is not yet supported by Agentic mode")
+    knowledge_scope_mode = str(
+        config.get("knowledge_scope_mode") or "user_selectable"
+    ).strip().lower()
+    if knowledge_scope_mode not in {"agent_managed", "user_selectable"}:
+        raise ValueError(
+            "Agent knowledge_scope_mode must be 'agent_managed' or 'user_selectable'"
+        )
+    knowledge_data_group_ids = _normalize_id_list(
+        config.get("knowledge_data_group_ids"), "knowledge_data_group_ids"
+    )
+    if knowledge_scope_mode == "user_selectable":
+        knowledge_data_group_ids = []
     raw_tool_settings = config.get("tool_settings") or {}
     if not isinstance(raw_tool_settings, dict):
         raise ValueError("Agent tool_settings must be an object")
@@ -945,10 +957,42 @@ def _validate_agent_model_config(config: object) -> dict[str, Any]:
         "agent_mode": agent_mode,
         "image_input_enabled": image_input_enabled,
         "document_attachments_enabled": config.get("document_attachments_enabled", True) is not False,
+        "knowledge_scope_mode": knowledge_scope_mode,
+        "knowledge_data_group_ids": knowledge_data_group_ids,
         "tool_settings": tool_settings,
         "guardrails": guardrails,
         "appearance": appearance,
     }
+
+
+def _agent_managed_data_group_ids(agent: dict[str, Any] | None) -> list[str] | None:
+    config = (agent or {}).get("config") or {}
+    if str(config.get("knowledge_scope_mode") or "user_selectable") != "agent_managed":
+        return None
+    return _normalize_id_list(
+        config.get("knowledge_data_group_ids"), "knowledge_data_group_ids"
+    )
+
+
+def _validate_agent_knowledge_scope(
+    config: dict[str, Any], team: dict[str, Any]
+) -> None:
+    if str(config.get("knowledge_scope_mode") or "user_selectable") != "agent_managed":
+        return
+    selected_ids = _normalize_id_list(
+        config.get("knowledge_data_group_ids"), "knowledge_data_group_ids"
+    )
+    if not selected_ids:
+        raise AccessControlError(
+            "Agent-managed Knowledge requires at least one Data Group",
+            status_code=400,
+        )
+    team_ids = {str(item) for item in (team.get("data_group_id") or [])}
+    if any(item not in team_ids or not get_data_group_by_id(item) for item in selected_ids):
+        raise AccessControlError(
+            "One or more Agent-managed Data Groups do not belong to this Team",
+            status_code=400,
+        )
 
 
 def _normalize_id_list(value: object, field: str) -> list[str]:
@@ -1548,6 +1592,15 @@ def _effective_access_for_request(
     agent_id: str | None = None,
 ) -> EffectiveAccess:
     team = get_team_by_id(team_id)
+    if agent_id:
+        managed_group_ids = _agent_managed_data_group_ids(
+            get_agent_by_id(str(agent_id))
+        )
+        if managed_group_ids is not None:
+            # Agent assignment selects Knowledge but never grants access. The
+            # normal effective-access resolver still requires every configured
+            # group to be available to the signed-in user.
+            data_group_ids = managed_group_ids
     group_documents = [
         get_data_group_by_id(str(group_id))
         for group_id in ((team or {}).get("data_group_id") or [])
@@ -3505,6 +3558,19 @@ def _validate_agent_invocation_target(
             "The API key references Knowledge that is no longer eligible",
             status_code=403,
         )
+    managed_group_ids = _agent_managed_data_group_ids(agent)
+    if managed_group_ids is not None:
+        if any(item not in available_groups for item in managed_group_ids):
+            raise AgentInvocationKeyError(
+                "The Agent references Knowledge that is no longer eligible",
+                status_code=403,
+            )
+        if any(item not in data_group_ids for item in managed_group_ids):
+            raise AgentInvocationKeyError(
+                "The API key does not allow every Data Group required by this Agent",
+                status_code=403,
+            )
+        data_group_ids = managed_group_ids
     return team, agent or {}, data_group_ids
 
 
@@ -12720,6 +12786,7 @@ async def create_agent(auth_claims: dict[str, Any]):
         if not isinstance(draft, bool):
             raise AccessControlError("draft must be a boolean", status_code=400)
         agent_config = _validate_agent_model_config(body.get("config", None))
+        _validate_agent_knowledge_scope(agent_config, team)
         _validate_agent_mcp_connections(agent_config, str(team_id or ""))
         agent_prompt = body.get("prompt", None)
         draft_expires_at = None
@@ -12776,6 +12843,17 @@ async def get_agent_by_team(auth_claims: dict[str, Any]):
             if agent and agent.get("revision_of"):
                 continue
             if agent and not is_expired_agent_draft(agent) and (include_drafts or is_active_agent(agent)):
+                if not include_drafts and _agent_managed_data_group_ids(agent) is not None:
+                    try:
+                        _effective_access_for_request(
+                            auth_claims,
+                            team_id=str(team_id or ""),
+                            agent_id=str(agent.get("_id") or ""),
+                        )
+                    except AccessControlError:
+                        # A fixed Knowledge Agent is unavailable when the user
+                        # cannot access every Data Group required by it.
+                        continue
                 serialized_agent = dict(agent)
                 prompt = dict(agent.get("prompt") or {})
                 for field in ("role", "task", "detail_context", "output_format", "constraints"):
@@ -12815,6 +12893,7 @@ async def edit_agent(auth_claims: dict[str, Any]):
             )
         agent_name = body.get("agent_name", None)
         agent_config = _validate_agent_model_config(body.get("config", None))
+        _validate_agent_knowledge_scope(agent_config, team)
         _validate_agent_mcp_connections(
             agent_config,
             str(team_id or ""),
@@ -12909,6 +12988,7 @@ async def publish_agent_revision_route(
             delete_agent_cascade(revision_id, reason="revision_expired")
             raise AccessControlError("Agent revision has expired", status_code=410)
         _validate_agent_model_config(revision.get("config"))
+        _validate_agent_knowledge_scope(revision.get("config") or {}, team)
         _validate_agent_mcp_connections(
             revision.get("config") or {},
             team_id,
@@ -13014,6 +13094,7 @@ async def activate_agent_draft(auth_claims: dict[str, Any]):
             delete_agent_cascade(agent_id, reason="draft_expired")
             raise AccessControlError("Agent draft has expired", status_code=410)
         _validate_agent_model_config(agent.get("config"))
+        _validate_agent_knowledge_scope(agent.get("config") or {}, team)
         _validate_agent_mcp_connections(agent.get("config") or {}, team_id)
         if not str(agent.get("agent_name") or "").strip():
             raise AccessControlError("Agent name is required", status_code=400)

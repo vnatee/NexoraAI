@@ -133,6 +133,92 @@ def test_request_claims_reject_group_from_another_access_boundary(monkeypatch):
         )
 
 
+def test_agent_managed_knowledge_overrides_client_selection_without_granting_access(
+    monkeypatch,
+):
+    monkeypatch.setattr(app_module, "get_user_by_ad_email", lambda _email: _user())
+    monkeypatch.setattr(app_module, "get_team_by_id", lambda _team_id: _team())
+    groups = {item["_id"]: item for item in _groups()}
+    monkeypatch.setattr(app_module, "get_data_group_by_id", lambda group_id: groups.get(group_id))
+    monkeypatch.setattr(
+        app_module,
+        "get_agent_by_id",
+        lambda _agent_id: {
+            "_id": "agent-1",
+            "lifecycle_status": "active",
+            "config": {
+                "knowledge_scope_mode": "agent_managed",
+                "knowledge_data_group_ids": ["datadog"],
+            },
+        },
+    )
+
+    claims = app_module._authorized_request_claims(
+        {"team_id": "team-1", "data_groups_id": ["default"]},
+        {"preferred_username": "user@example.com"},
+        agent_id="agent-1",
+    )
+
+    assert claims["data_groups_id"] == ["datadog"]
+
+
+def test_agent_managed_knowledge_fails_when_user_lacks_required_group(monkeypatch):
+    monkeypatch.setattr(app_module, "get_user_by_ad_email", lambda _email: _user())
+    monkeypatch.setattr(app_module, "get_team_by_id", lambda _team_id: _team())
+    groups = {item["_id"]: item for item in _groups()}
+    monkeypatch.setattr(app_module, "get_data_group_by_id", lambda group_id: groups.get(group_id))
+    monkeypatch.setattr(
+        app_module,
+        "get_agent_by_id",
+        lambda _agent_id: {
+            "_id": "agent-1",
+            "lifecycle_status": "active",
+            "config": {
+                "knowledge_scope_mode": "agent_managed",
+                "knowledge_data_group_ids": ["private"],
+            },
+        },
+    )
+
+    with pytest.raises(AccessControlError, match="data groups are not available"):
+        app_module._authorized_request_claims(
+            {"team_id": "team-1", "data_groups_id": []},
+            {"preferred_username": "user@example.com"},
+            agent_id="agent-1",
+        )
+
+
+def test_agent_managed_scope_requires_existing_team_data_groups(monkeypatch):
+    monkeypatch.setattr(
+        app_module, "get_data_group_by_id", lambda group_id: {"_id": group_id}
+    )
+    app_module._validate_agent_knowledge_scope(
+        {
+            "knowledge_scope_mode": "agent_managed",
+            "knowledge_data_group_ids": ["datadog"],
+        },
+        _team(),
+    )
+
+    with pytest.raises(AccessControlError, match="at least one Data Group"):
+        app_module._validate_agent_knowledge_scope(
+            {
+                "knowledge_scope_mode": "agent_managed",
+                "knowledge_data_group_ids": [],
+            },
+            _team(),
+        )
+
+    with pytest.raises(AccessControlError, match="do not belong"):
+        app_module._validate_agent_knowledge_scope(
+            {
+                "knowledge_scope_mode": "agent_managed",
+                "knowledge_data_group_ids": ["other-team"],
+            },
+            _team(),
+        )
+
+
 def test_data_group_access_requires_selected_users_to_be_team_members():
     with pytest.raises(AccessControlError, match="not a member"):
         app_module._normalize_data_group_access(

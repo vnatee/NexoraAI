@@ -16,6 +16,8 @@ def test_catalog_snapshot_removes_team_bound_agent_references():
         "prompt": {"role": "helpful"},
         "config": {
             "llm_profile_id": "system",
+            "knowledge_scope_mode": "agent_managed",
+            "knowledge_data_group_ids": ["team-private-knowledge"],
             "tool_settings": {
                 "mcp": True,
                 "mcp_server_ids": ["secret-team-connection"],
@@ -31,7 +33,11 @@ def test_catalog_snapshot_removes_team_bound_agent_references():
     assert snapshot["config"]["tool_settings"]["mcp_server_ids"] == []
     assert snapshot["config"]["tool_settings"]["mcp_tool_allowlists"] == {}
     assert snapshot["config"]["tool_settings"]["subagent_ids"] == []
+    assert snapshot["config"]["knowledge_scope_mode"] == "user_selectable"
+    assert snapshot["config"]["knowledge_data_group_ids"] == []
+    assert snapshot["config"]["knowledge_data_group_setup_required"] is True
     assert original["config"]["tool_settings"]["mcp_server_ids"] == ["secret-team-connection"]
+    assert original["config"]["knowledge_data_group_ids"] == ["team-private-knowledge"]
 
 
 def test_catalog_upgrade_three_way_merge_preserves_team_binding_and_reports_conflict():

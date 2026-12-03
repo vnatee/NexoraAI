@@ -70,7 +70,8 @@ import {
     Divider,
     ListItemIcon,
     Tooltip,
-    Avatar
+    Avatar,
+    Alert
 } from "@mui/material";
 import { Add24Regular } from "@fluentui/react-icons";
 import LibraryAddCheckIcon from "@mui/icons-material/LibraryAddCheck";
@@ -434,6 +435,8 @@ const Chat = () => {
     const selectedDataGroupNames = selectedDataGroupIds
         .map(groupId => dataGroups.find(group => group._id === groupId)?.name)
         .filter((name): name is string => Boolean(name));
+    const isAgentManagedKnowledge = selectedAgent?.config?.knowledge_scope_mode === "agent_managed";
+    const agentManagedDataGroupIds = selectedAgent?.config?.knowledge_data_group_ids ?? [];
     const filteredDataGroups = dataGroups.filter(group =>
         group.name.toLowerCase().includes(groupKeyword.trim().toLowerCase())
     );
@@ -678,6 +681,11 @@ const Chat = () => {
             const rawActiveAgent = Storage.get(STORAGE_KEYS.ACTIVE_AGENT);
             const activeAgent = JSON.parse(rawActiveAgent as string);
             const agentName = activeAgent ? activeAgent?.agent_name : "";
+            const withAgentHistoryMetadata = (response: ChatAppResponse): ChatAppResponse => ({
+                ...response,
+                agent_id: activeAgent?._id || undefined,
+                agent_name: agentName || undefined
+            });
             const uiPrefsPayload = await buildAgentUIPrefsPayload();
             const promptString = buildPromptString(activeAgent?.prompt, fixedPrompts);
 
@@ -749,12 +757,11 @@ const Chat = () => {
             request["selected_scopes"] = uiPrefsPayload ? uiPrefsPayload.selectedScopes : null;
             request["api_result"] = api_result ? api_result : null;
             if (evidenceOptions?.evidenceMatrix) {
-                const finalResponse = applyYesNoUI(
-                    await runEvidenceMatrixJobApi("chat", request, token, job =>
+                const finalResponse = withAgentHistoryMetadata(
+                    applyYesNoUI(await runEvidenceMatrixJobApi("chat", request, token, job =>
                         setEvidenceJobProgress({ stage: job.stage, percent: job.progress_percent })
-                    )
+                    ))
                 );
-                (finalResponse as any).agent_name = agentName;
                 setAnswers([...answers, [question, finalResponse]]);
                 if (typeof finalResponse.session_state === "string" && finalResponse.session_state !== "") {
                     void historyManager.addItem(
@@ -778,9 +785,7 @@ const Chat = () => {
             }
             if (shouldStream) {
                 const parsedResponse: ChatAppResponse = await handleAsyncRequest(question, answers, response.body);
-                // ✨ inject agent_name จาก localStorage
-                (parsedResponse as any).agent_name = agentName;
-                const finalResponse = applyYesNoUI(parsedResponse);
+                const finalResponse = withAgentHistoryMetadata(applyYesNoUI(parsedResponse));
                 if (evidenceOptions?.evidenceMatrix) {
                     finalResponse.context = {
                         ...finalResponse.context,
@@ -804,9 +809,7 @@ const Chat = () => {
                 if (parsedResponse.error) {
                     throw Error(parsedResponse.error);
                 }
-                // ✨ inject agent_name
-                (parsedResponse as any).agent_name = agentName;
-                const finalResponse = applyYesNoUI(parsedResponse);
+                const finalResponse = withAgentHistoryMetadata(applyYesNoUI(parsedResponse));
                 if (evidenceOptions?.evidenceMatrix) {
                     finalResponse.context = {
                         ...finalResponse.context,
@@ -1119,8 +1122,23 @@ const Chat = () => {
         }
     };
 
+    const restoreLatestHistoryAgent = (historyAnswers: [string, ChatAppResponse][]) => {
+        const latestResponseWithAgent = [...historyAnswers]
+            .reverse()
+            .map(([, response]) => response)
+            .find(response => Boolean(response?.agent_id || response?.agent_name));
+        if (!latestResponseWithAgent) return;
+
+        const historyAgent = agents.find(agent => agent._id === latestResponseWithAgent.agent_id)
+            ?? agents.find(agent => agent.agent_name === latestResponseWithAgent.agent_name);
+        if (historyAgent && historyAgent._id !== selectedAgent?._id) {
+            void handleSelectAgent(historyAgent);
+        }
+    };
+
     const loadHistoryItem = (item: any) => {
         const answersFromHistory = (item.answers ?? []) as [string, ChatAppResponse][];
+        restoreLatestHistoryAgent(answersFromHistory);
         const restoredSessionState = answersFromHistory.at(-1)?.[1]?.session_state;
         conversationIdRef.current =
             typeof restoredSessionState === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(restoredSessionState)
@@ -1153,7 +1171,7 @@ const Chat = () => {
         }, 50);
     };
 
-    const handleSelectAgent = async (agent: Agent) => {
+    async function handleSelectAgent(agent: Agent) {
         setSelectedAgent(agent);
 
         const username = (await getUsername(instance)) ?? "";
@@ -1212,7 +1230,7 @@ const Chat = () => {
         }
 
         setIsInitialAgentSetup(false);
-    };
+    }
 
     const restoreActiveTeam = async () => {
         const username = (await getUsername(instance)) ?? "";
@@ -1431,6 +1449,14 @@ const Chat = () => {
             if (!selectedAgent?._id) return;
             if (dataGroups.length === 0) return;
 
+            if (isAgentManagedKnowledge) {
+                const availableIds = new Set(dataGroups.map(group => group._id));
+                const nextGroups = agentManagedDataGroupIds.filter(id => availableIds.has(id));
+                setSelectedDataGroupIds(nextGroups);
+                setDraftDataGroupIds(nextGroups);
+                return;
+            }
+
             const username = (await getUsername(instance)) ?? "";
             const teamId = await getTeamId();
             if (!username || !teamId) return;
@@ -1452,7 +1478,7 @@ const Chat = () => {
         };
 
         ensureDefaultGroupPref();
-    }, [dataGroups, selectedAgent?._id]);
+    }, [dataGroups, selectedAgent?._id, isAgentManagedKnowledge, agentManagedDataGroupIds.join("|")]);
 
     useEffect(() => {
         if (isGroupsLoading) return;
@@ -1830,6 +1856,7 @@ const Chat = () => {
                                                     notify={!isStreaming && !isLoading}
                                                     onChatSelected={answers => {
                                                         if (answers.length === 0) return;
+                                                        restoreLatestHistoryAgent(answers);
                                                         setAnswers(answers);
                                                         lastQuestionRef.current = answers[answers.length - 1][0];
                                                         const restoredSessionState = answers.at(-1)?.[1]?.session_state;
@@ -2168,6 +2195,14 @@ const Chat = () => {
                                             </Stack>
                                         </Box>
 
+                                        {isAgentManagedKnowledge && (
+                                            <Box px={1.5} pb={1}>
+                                                <Alert severity="info">
+                                                    Knowledge is managed by this Agent. Assigned Data Groups are selected automatically and still require your access permission.
+                                                </Alert>
+                                            </Box>
+                                        )}
+
                                         {effectiveAccessError && (
                                             <Box px={2} pb={1}>
                                                 <Typography variant="caption" color="error">
@@ -2180,6 +2215,7 @@ const Chat = () => {
                                             <TextField
                                                 size="small"
                                                 fullWidth
+                                                disabled={isAgentManagedKnowledge}
                                                 placeholder="Search data group..."
                                                 value={groupKeyword}
                                                 onChange={e => setGroupKeyword(e.target.value)}
@@ -2189,7 +2225,7 @@ const Chat = () => {
                                         <Stack direction="row" spacing={0.5} px={1.5} pb={0.5}>
                                             <Button
                                                 size="small"
-                                                disabled={dataGroups.length === 0}
+                                                disabled={isAgentManagedKnowledge || dataGroups.length === 0}
                                                 onClick={event => {
                                                     event.stopPropagation();
                                                     setDraftDataGroupIds(dataGroups.map(group => group._id));
@@ -2200,7 +2236,7 @@ const Chat = () => {
                                             </Button>
                                             <Button
                                                 size="small"
-                                                disabled={draftDataGroupIds.length === 0}
+                                                disabled={isAgentManagedKnowledge || draftDataGroupIds.length === 0}
                                                 onClick={event => { event.stopPropagation(); setDraftDataGroupIds([]); }}
                                                 sx={{ textTransform: "none" }}
                                             >
@@ -2220,6 +2256,7 @@ const Chat = () => {
                                                     return (
                                                         <MenuItem
                                                             key={group._id}
+                                                            disabled={isAgentManagedKnowledge}
                                                             onClick={e => {
                                                                 e.stopPropagation();
                                                                 setDraftDataGroupIds(prev =>
@@ -2269,20 +2306,21 @@ const Chat = () => {
                                                 e.stopPropagation();
 
                                                 if (!selectedAgent?._id) return;
-                                                if (draftScopes.length === 0 && draftDataGroupIds.length === 0) {
+                                                const appliedGroups = isAgentManagedKnowledge ? selectedDataGroupIds : draftDataGroupIds;
+                                                if (draftScopes.length === 0 && appliedGroups.length === 0) {
                                                     showNotification("Please select at least one data group or scope.", "warning");
                                                     return;
                                                 }
 
                                                 setSelectedScopes(draftScopes);
-                                                setSelectedDataGroupIds(draftDataGroupIds);
+                                                setSelectedDataGroupIds(appliedGroups);
 
                                                 const agentId = selectedAgent?._id;
                                                 if (!agentId) return;
 
                                                 await setAgentUIPrefs(agentId, {
                                                     selectedScopes: draftScopes,
-                                                    selectedDataGroupIds: draftDataGroupIds
+                                                    selectedDataGroupIds: appliedGroups
                                                 });
 
                                                 setAgentAnchorEl(null); // ✅ ปิดเมนูหลัง Apply (สวย)

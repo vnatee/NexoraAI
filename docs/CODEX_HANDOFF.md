@@ -1,6 +1,6 @@
 # Codex handoff — NexoraAI
 
-Last updated: 2026-11-29 Asia/Bangkok
+Last updated: 2026-12-03
 
 This document replaces a raw chat transcript as the engineering handoff. It
 captures the decisions and evidence needed to continue without storing copied
@@ -169,6 +169,47 @@ Decisions already made with the product owner:
   behavior, not as a full rewrite.
 
 ## Implemented work
+
+### Chat history Agent continuity and immediate composer clearing (2026-12-03)
+
+- Completed Chat responses now persist the active `agent_id` and `agent_name`
+  with each history turn. Opening a conversation selects the Agent used by its
+  latest recorded turn; older history without an ID falls back to the unique
+  Agent name. If that Agent is no longer available to the user, the current
+  Agent is retained rather than selecting a different one.
+- The Chat composer clears accepted prompt text immediately after Send instead
+  of waiting for the complete or streamed response. Attachment preparation
+  errors still occur before acceptance and therefore retain the draft.
+- TypeScript checking, the production frontend build, diff checks, and focused
+  Chat History repository/retention tests (`12 passed`) pass. Browser acceptance
+  remains to send a slow/streamed request and to reopen a conversation after
+  changing Agents between turns.
+
+### Agent-managed Knowledge scope (2026-12-03)
+
+- New Agents default to **Agent-managed** Knowledge and require at least one
+  Team Data Group before setup can be finished. Existing Agents remain
+  **User-selectable** until a Team manager explicitly changes them, avoiding a
+  silent behavior change for active deployments.
+- Agent-managed Data Groups are selected automatically in Chat, Ask, and
+  Playground. The user cannot replace them at request time. The backend remains
+  authoritative and applies the fixed selection to every request.
+- Assignment never grants Knowledge access. Effective access remains the
+  intersection of the Agent configuration, current Team membership, current
+  Data Group ACLs, and existing Team resources. An active Agent is hidden from
+  a user who cannot access every required Data Group.
+- Agent Invocation API keys must allow every Data Group fixed by the Agent.
+  Agent Catalog snapshots never copy Team-local Data Group IDs; installation
+  records that local Knowledge assignment is required, and Catalog upgrades
+  preserve the target Team's local scope configuration.
+- Focused security/catalog/management validation passes (`119 passed`), and the
+  complete service-free regression passes (`1447 passed`, `1 deselected`).
+  Focused Ruff syntax/error rules, Python compilation, TypeScript checking, the
+  production frontend build, and diff checks pass. The development App-only deployment passed its
+  health checks, all required containers are healthy, and App liveness and
+  readiness return `alive` and `ready`. Browser acceptance remains to create or
+  edit an Agent, select fixed Data Groups, and verify automatic selection with
+  both an authorized and unauthorized Team user.
 
 ### Portable deployment hardening
 

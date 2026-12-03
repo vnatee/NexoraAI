@@ -16,6 +16,8 @@ audit_collection = db["agent_catalog_audit_events"]
 upgrade_collection = db["agent_catalog_upgrade_requests"]
 
 TEAM_LOCAL_CONFIG_PATHS = {
+    "config.knowledge_scope_mode",
+    "config.knowledge_data_group_ids",
     "config.tool_settings.mcp_server_ids",
     "config.tool_settings.mcp_tool_allowlists",
     "config.tool_settings.web_search_connection_id",
@@ -46,6 +48,13 @@ def ensure_agent_catalog_indexes() -> None:
 def sanitized_agent_snapshot(agent: dict[str, Any]) -> dict[str, Any]:
     """Return a portable snapshot without tenant/team integration bindings."""
     config = copy.deepcopy(agent.get("config") or {})
+    source_group_ids = list(config.get("knowledge_data_group_ids") or [])
+    # Data Group IDs are Team-local and must never be copied through the
+    # Catalog. Installed Agents start user-selectable until their Team manager
+    # explicitly assigns local Knowledge.
+    config["knowledge_scope_mode"] = "user_selectable"
+    config["knowledge_data_group_ids"] = []
+    config["knowledge_data_group_setup_required"] = bool(source_group_ids)
     tool_settings = config.get("tool_settings")
     if not isinstance(tool_settings, dict):
         tool_settings = {}
@@ -68,6 +77,9 @@ def snapshot_requirements(snapshot: dict[str, Any]) -> dict[str, Any]:
         "llm_profile_id": str(config.get("llm_profile_id") or "system"),
         "agent_mode": str(config.get("agent_mode") or "knowledge"),
         "uses_knowledge": str(tools.get("knowledge_search") or "disabled") != "disabled",
+        "requires_data_group_assignment": config.get(
+            "knowledge_data_group_setup_required"
+        ) is True,
         "declared_tools": sorted(
             key
             for key in (

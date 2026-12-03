@@ -553,6 +553,46 @@ def test_external_key_target_fails_closed_after_knowledge_is_retired(monkeypatch
     assert retired.value.status_code == 403
 
 
+def test_agent_api_key_must_allow_every_agent_managed_data_group(monkeypatch):
+    team = {"agent_id": ["agent-1"], "data_group_id": ["group-1", "group-2"]}
+    groups = {
+        "group-1": {"_id": "group-1", "name": "One", "access_mode": "team", "user_id": []},
+        "group-2": {"_id": "group-2", "name": "Two", "access_mode": "team", "user_id": []},
+    }
+    agent = {
+        "_id": "agent-1",
+        "lifecycle_status": "active",
+        "config": {
+            "knowledge_scope_mode": "agent_managed",
+            "knowledge_data_group_ids": ["group-2"],
+        },
+    }
+    monkeypatch.setattr(backend_app, "get_team_by_id", lambda _team_id: team)
+    monkeypatch.setattr(backend_app, "get_data_group_by_id", lambda group_id: groups.get(group_id))
+    monkeypatch.setattr(backend_app, "get_agent_by_id", lambda _agent_id: agent)
+    monkeypatch.setattr(backend_app, "_use_agentic_mode", lambda _agent_id: True)
+
+    with pytest.raises(agent_invocation_keys.AgentInvocationKeyError, match="does not allow every"):
+        backend_app._validate_agent_invocation_target(
+            {
+                "team_id": "team-1",
+                "allowed_agent_ids": ["agent-1"],
+                "allowed_data_group_ids": ["group-1"],
+            },
+            "agent-1",
+        )
+
+    _team, _agent, selected = backend_app._validate_agent_invocation_target(
+        {
+            "team_id": "team-1",
+            "allowed_agent_ids": ["agent-1"],
+            "allowed_data_group_ids": ["group-1", "group-2"],
+        },
+        "agent-1",
+    )
+    assert selected == ["group-2"]
+
+
 def test_external_public_response_hides_internal_citation_metadata():
     response = backend_app._agent_invocation_public_response(
         {

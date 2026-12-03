@@ -42,7 +42,7 @@ import { TokenClaimsDisplay } from "../../components/TokenClaimsDisplay";
 import { LoginContext } from "../../loginContext";
 import { LanguagePicker } from "../../i18n/LanguagePicker";
 import { IconButton } from "@fluentui/react";
-import { Box, Button, Checkbox, Divider, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Stack, TextField, Tooltip, Typography } from "@mui/material";
+import { Alert, Box, Button, Checkbox, Divider, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Stack, TextField, Tooltip, Typography } from "@mui/material";
 import CheckIcon from "@mui/icons-material/Check";
 import { Storage } from "../../utill/storage";
 import { STORAGE_KEYS } from "../../utill/storageKeys";
@@ -180,6 +180,8 @@ export function Component(): JSX.Element {
     const selectedDataGroupNames = selectedDataGroupIds
         .map(groupId => dataGroups.find(group => group._id === groupId)?.name)
         .filter((name): name is string => Boolean(name));
+    const isAgentManagedKnowledge = selectedAgent?.config?.knowledge_scope_mode === "agent_managed";
+    const agentManagedDataGroupIds = selectedAgent?.config?.knowledge_data_group_ids ?? [];
     const filteredDataGroups = dataGroups.filter(group =>
         group.name.toLowerCase().includes(groupKeyword.trim().toLowerCase())
     );
@@ -896,6 +898,14 @@ export function Component(): JSX.Element {
             if (!selectedAgent?._id) return;
             if (dataGroups.length === 0) return;
 
+            if (isAgentManagedKnowledge) {
+                const availableIds = new Set(dataGroups.map(group => group._id));
+                const nextGroups = agentManagedDataGroupIds.filter(id => availableIds.has(id));
+                setSelectedDataGroupIds(nextGroups);
+                setDraftDataGroupIds(nextGroups);
+                return;
+            }
+
             const username = (await getUsername(instance)) ?? "";
             const teamId = await getTeamId();
             if (!username || !teamId) return;
@@ -917,7 +927,7 @@ export function Component(): JSX.Element {
         };
 
         ensureDefaultGroupPref();
-    }, [dataGroups, selectedAgent?._id]);
+    }, [dataGroups, selectedAgent?._id, isAgentManagedKnowledge, agentManagedDataGroupIds.join("|")]);
 
     useEffect(() => {
         if (isGroupsLoading) return;
@@ -1210,10 +1220,19 @@ export function Component(): JSX.Element {
                                         </Box>
                                     )}
 
+                                    {isAgentManagedKnowledge && (
+                                        <Box px={1.5} pb={1}>
+                                            <Alert severity="info">
+                                                Knowledge is managed by this Agent. Assigned Data Groups are selected automatically and still require your access permission.
+                                            </Alert>
+                                        </Box>
+                                    )}
+
                                     <Box px={1.5} pb={0.5}>
                                         <TextField
                                             size="small"
                                             fullWidth
+                                            disabled={isAgentManagedKnowledge}
                                             placeholder="Search data group..."
                                             value={groupKeyword}
                                             onChange={e => setGroupKeyword(e.target.value)}
@@ -1223,7 +1242,7 @@ export function Component(): JSX.Element {
                                     <Stack direction="row" spacing={0.5} px={1.5} pb={0.5}>
                                         <Button
                                             size="small"
-                                            disabled={dataGroups.length === 0}
+                                            disabled={isAgentManagedKnowledge || dataGroups.length === 0}
                                             onClick={event => {
                                                 event.stopPropagation();
                                                 setDraftDataGroupIds(dataGroups.map(group => group._id));
@@ -1234,7 +1253,7 @@ export function Component(): JSX.Element {
                                         </Button>
                                         <Button
                                             size="small"
-                                            disabled={draftDataGroupIds.length === 0}
+                                            disabled={isAgentManagedKnowledge || draftDataGroupIds.length === 0}
                                             onClick={event => { event.stopPropagation(); setDraftDataGroupIds([]); }}
                                             sx={{ textTransform: "none" }}
                                         >
@@ -1254,6 +1273,7 @@ export function Component(): JSX.Element {
                                                 return (
                                                     <MenuItem
                                                         key={group._id}
+                                                        disabled={isAgentManagedKnowledge}
                                                         onClick={e => {
                                                             e.stopPropagation();
                                                             setDraftDataGroupIds(prev =>
@@ -1303,20 +1323,21 @@ export function Component(): JSX.Element {
                                             e.stopPropagation();
 
                                             if (!selectedAgent?._id) return;
-                                            if (draftScopes.length === 0 && draftDataGroupIds.length === 0) {
+                                            const appliedGroups = isAgentManagedKnowledge ? selectedDataGroupIds : draftDataGroupIds;
+                                            if (draftScopes.length === 0 && appliedGroups.length === 0) {
                                                 showNotification("Please select at least one data group or scope.", "warning");
                                                 return;
                                             }
 
                                             setSelectedScopes(draftScopes);
-                                            setSelectedDataGroupIds(draftDataGroupIds);
+                                            setSelectedDataGroupIds(appliedGroups);
 
                                             const agentId = selectedAgent?._id;
                                             if (!agentId) return;
 
                                             await setAgentUIPrefs(agentId, {
                                                 selectedScopes: draftScopes,
-                                                selectedDataGroupIds: draftDataGroupIds
+                                                selectedDataGroupIds: appliedGroups
                                             });
 
                                             setAgentAnchorEl(null); // ✅ ปิดเมนูหลัง Apply (สวย)
