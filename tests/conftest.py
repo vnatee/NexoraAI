@@ -77,6 +77,7 @@ def set_custom_app_test_env(monkeypatch):
     monkeypatch.setenv("SKIP_STARTUP_BOOTSTRAP", "true")
     monkeypatch.setenv("SKIP_MANAGED_LLM_PROVIDER_LOAD", "true")
     monkeypatch.setenv("SKIP_MANAGED_EMBEDDING_PROFILE_LOAD", "true")
+    monkeypatch.setenv("DISABLE_AGENT_AUDIT_PERSISTENCE", "true")
     monkeypatch.setenv("DISABLE_USAGE_PERSISTENCE", "true")
     monkeypatch.setenv("DISABLE_USAGE_QUOTAS", "true")
     monkeypatch.setenv("DISABLE_INGESTION_JOB_RECOVERY", "true")

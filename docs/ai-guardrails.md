@@ -59,6 +59,33 @@ An enabled parent policy cannot be disabled or weakened by a Team or Agent.
 Until a System or Team policy is explicitly saved at that level, existing
 Agent behavior is preserved.
 
+## Natural-language context rules
+
+System administrators, Team administrators with `Manage agents`, and Agent
+authors can describe a restriction in Thai or English and compile it into a
+structured rule. The instruction is policy metadata only: it is never appended
+to an Agent prompt. A rule starts as **Draft**, can be previewed and tested,
+and is enforced only after it is marked **Published** and the policy or Agent
+change is saved.
+
+The first deterministic phase supports these trusted runtime selectors:
+
+- channel: Chat, Ask, Playground, Agent API, or External Agent API;
+- Agent mode: Knowledge or Agentic;
+- model route: Built-in Cloud, Enterprise Gateway, or Local/Private AI.
+
+Supported controls include blocking a matching request, blocking or redacting
+PII, blocking or redacting secrets, blocking prompt-injection or unsafe-content
+findings, and literal blocked phrases. System, Team, and Agent rules are merged
+at runtime; a lower scope cannot weaken a higher-scope rule. Ask is checked at
+the same input, retrieved-context, and output boundaries as Chat.
+
+Compilation is deliberately fail-closed for unsupported meaning. For example,
+`ห้ามคำว่า "Project Nightfall"` can be enforced as a literal phrase, while a
+broad instruction such as `ห้ามคุยเรื่องโครงการลับ` is rejected because it
+would require a semantic classifier. The preview/test response and audit event
+contain structured controls and Rule IDs, not raw prompt or model content.
+
 ## Operational guidance
 
 - Keep **Prompt Injection** and **Secrets in Input** set to `Block` for
@@ -83,7 +110,8 @@ Agent behavior is preserved.
 
 The current implementation uses deliberately narrow deterministic detectors.
 It does not yet provide a semantic multilingual jailbreak/safety classifier,
-full jurisdiction-specific PII coverage, groundedness scoring, human-review
-queues, or a production malware scanner. Those controls should be added behind
-the same provider-neutral policy boundary, with versioned evaluation datasets
-and measured false-positive/false-negative rates.
+data-classification or user-role selectors, a separate rule-version rollback
+history, full jurisdiction-specific PII coverage, groundedness scoring,
+human-review queues, or a production malware scanner. Those controls should be
+added behind the same provider-neutral policy boundary, with versioned
+evaluation datasets and measured false-positive/false-negative rates.

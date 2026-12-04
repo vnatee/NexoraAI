@@ -1,7 +1,7 @@
 import { useCallback, useState, useEffect, useContext, useRef } from "react";
 import { Stack, TextField } from "@fluentui/react";
 import { Button, Spinner, Tooltip } from "@fluentui/react-components";
-import { Attach24Regular, Dismiss16Regular, Document24Regular, Send28Filled } from "@fluentui/react-icons";
+import { Attach24Regular, Dismiss16Regular, Document24Regular, RecordStop24Filled, Send28Filled } from "@fluentui/react-icons";
 import { useTranslation } from "react-i18next";
 
 import styles from "./QuestionInput.module.css";
@@ -57,6 +57,8 @@ interface Props {
         evidenceOptions?: EvidenceMatrixOptions,
         audio?: PreparedAudioInput[]
     ) => void | Promise<void>;
+    isRunning?: boolean;
+    onStop?: () => void;
     disabled: boolean;
     disabledReason?: string;
     initQuestion?: string;
@@ -76,6 +78,8 @@ interface Props {
 
 export const QuestionInput = ({
     onSend,
+    isRunning = false,
+    onStop,
     disabled,
     disabledReason,
     placeholder,
@@ -449,13 +453,15 @@ export const QuestionInput = ({
 
     const disableRequiredAccessControl = requireLogin && !loggedIn;
     const sendQuestionDisabled =
-        disabled ||
+        (!isRunning && disabled) ||
         isPreparingDocuments ||
         isPreparingAudio ||
-        (!question.trim() && attachments.length === 0 && documents.length === 0 && audioDrafts.length === 0 && selectedAudioIds.size === 0) ||
+        (!isRunning && !question.trim() && attachments.length === 0 && documents.length === 0 && audioDrafts.length === 0 && selectedAudioIds.size === 0) ||
         disableRequiredAccessControl;
     const sendQuestionTooltip = disableRequiredAccessControl
         ? "Sign in to submit a question."
+        : isRunning
+          ? "Stop the current response"
         : disabled
           ? disabledReason || "Question submission is temporarily unavailable."
           : isPreparingAudio
@@ -690,9 +696,15 @@ export const QuestionInput = ({
                     <Tooltip content={sendQuestionTooltip} relationship="label">
                         <Button
                             size="large"
-                            icon={isPreparingDocuments || isPreparingAudio ? <Spinner size="tiny" /> : <Send28Filled primaryFill="rgba(225, 83, 13, 1)" />}
+                            icon={
+                                isRunning
+                                    ? <RecordStop24Filled primaryFill="rgba(225, 83, 13, 1)" />
+                                    : isPreparingDocuments || isPreparingAudio
+                                      ? <Spinner size="tiny" />
+                                      : <Send28Filled primaryFill="rgba(225, 83, 13, 1)" />
+                            }
                             disabled={sendQuestionDisabled}
-                            onClick={() => void sendQuestion()}
+                            onClick={() => isRunning ? onStop?.() : void sendQuestion()}
                         />
                     </Tooltip>
                 </div>

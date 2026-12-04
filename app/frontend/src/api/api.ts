@@ -74,6 +74,8 @@ import {
     SAMLProviderPayload,
     IdentityManagementResponse,
     AgentGuardrailPolicy,
+    ContextGuardrailRule,
+    ContextGuardrailTestResult,
     UsageQuotaPolicy,
     UsageQuotaSettingsResponse,
     GuardrailSettingsResponse,
@@ -127,14 +129,16 @@ export async function runEvidenceMatrixJobApi(
     mode: "ask" | "chat",
     request: ChatAppRequest,
     idToken: string | undefined,
-    onProgress?: (job: EvidenceMatrixJob) => void
+    onProgress?: (job: EvidenceMatrixJob) => void,
+    signal?: AbortSignal
 ): Promise<ChatAppResponse> {
     const headers = { ...(await getHeaders(idToken)), "Content-Type": "application/json" };
     let job = await evidenceMatrixJobResponse(
         await fetch("/evidence-matrix/jobs", {
             method: "POST",
             headers,
-            body: JSON.stringify({ mode, request })
+            body: JSON.stringify({ mode, request }),
+            signal
         })
     );
     onProgress?.(job);
@@ -145,7 +149,8 @@ export async function runEvidenceMatrixJobApi(
         job = await evidenceMatrixJobResponse(
             await fetch(`/evidence-matrix/jobs/${encodeURIComponent(job.id)}`, {
                 headers: await getHeaders(idToken),
-                cache: "no-store"
+                cache: "no-store",
+                signal
             })
         );
         onProgress?.(job);
@@ -350,6 +355,46 @@ export async function updateGuardrailSettings(
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Unable to save guardrail settings");
+    return data;
+}
+
+export async function compileGuardrailRule(
+    instruction: string,
+    name: string,
+    idToken: string,
+    teamId?: string
+): Promise<ContextGuardrailRule> {
+    const path = teamId
+        ? `/teams/${encodeURIComponent(teamId)}/guardrail-rules/compile`
+        : "/admin/guardrail-rules/compile";
+    const response = await fetch(path, {
+        method: "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ instruction, name })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Unable to compile Guardrail rule");
+    return data.rule;
+}
+
+export async function testGuardrailRule(
+    rule: ContextGuardrailRule,
+    sampleText: string,
+    direction: "input" | "output",
+    context: { channel: string; agent_mode: string; route_type: string },
+    idToken: string,
+    teamId?: string
+): Promise<ContextGuardrailTestResult> {
+    const path = teamId
+        ? `/teams/${encodeURIComponent(teamId)}/guardrail-rules/test`
+        : "/admin/guardrail-rules/test";
+    const response = await fetch(path, {
+        method: "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ rule, sample_text: sampleText, direction, context })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Unable to test Guardrail rule");
     return data;
 }
 
@@ -794,7 +839,12 @@ export async function askApi(request: ChatAppRequest, idToken: string | undefine
     return parsedResponse as ChatAppResponse;
 }
 
-export async function chatApi(request: ChatAppRequest, shouldStream: boolean, idToken: string | undefined): Promise<Response> {
+export async function chatApi(
+    request: ChatAppRequest,
+    shouldStream: boolean,
+    idToken: string | undefined,
+    signal?: AbortSignal
+): Promise<Response> {
     let url = `${BACKEND_URI}/chat`;
     if (shouldStream) {
         url += "/stream";
@@ -803,8 +853,20 @@ export async function chatApi(request: ChatAppRequest, shouldStream: boolean, id
     return await fetch(url, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify(request)
+        body: JSON.stringify(request),
+        signal
     });
+}
+
+export async function cancelChatRunApi(runId: string, idToken: string | undefined): Promise<void> {
+    const response = await fetch(`${BACKEND_URI}/chat/runs/${encodeURIComponent(runId)}/cancel`, {
+        method: "POST",
+        headers: await getHeaders(idToken)
+    });
+    if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(payload.error || `Unable to stop the response (${response.status})`);
+    }
 }
 
 async function parseChatAttachmentResponse(response: Response): Promise<any> {

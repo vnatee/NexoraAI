@@ -1,6 +1,6 @@
 # Codex handoff — NexoraAI
 
-Last updated: 2026-12-03
+Last updated: 2026-12-04
 
 This document replaces a raw chat transcript as the engineering handoff. It
 captures the decisions and evidence needed to continue without storing copied
@@ -8,8 +8,62 @@ logs, credentials, attachments, or repetitive conversational text.
 
 ## Repository state
 
+### Context-aware Guardrails slice (2026-12-04)
+
+The current `feature/audio-profiles` working tree adds deterministic
+natural-language Guardrail rules at System, Team, and Agent scope. Rules are
+compiled into structured selectors and controls, start as Draft, provide a
+safe preview/test path, and are enforced only when marked Published and saved.
+Trusted server-side context covers Chat, Ask, Playground, Agent API, External
+Agent API, Knowledge/Agentic mode, and Built-in Cloud/Enterprise Gateway/
+Local Private model routes. Runtime merging preserves System → Team → Agent
+minimums. Ask now uses the same input, retrieved-context, and output Guardrail
+boundaries as Chat. Audit records contain Rule IDs and detector metadata only.
+
+This is intentionally not a semantic policy engine: unsupported broad topics
+are rejected rather than shown as enforced. User-role/data-classification
+selectors, semantic classifiers, and separate policy-version rollback remain
+future slices. See `docs/ai-guardrails.md` for the exact contract.
+
+Validation for this slice passes: Guardrail and Agent-management focused tests
+(`80 passed`), the full service-free suite (`1455 passed, 1 deselected`),
+TypeScript compilation, the memory-safe production frontend build, Python
+compile checks, focused Ruff fatal-error checks, and whitespace validation.
+
+### Chat Stop and Agent Run visibility (2026-12-04)
+
+The current working tree adds a single-run Stop control to Chat without adding
+message queueing or parallel turns. The composer remains editable while a Run
+is active, but a second prompt cannot be submitted. The Send action becomes
+Stop, aborts the browser stream, sends an authenticated idempotent cancellation
+request for the same Run ID, and preserves any partial answer with a clear
+stopped marker. Parent Agent cancellation propagates through awaited
+Sub-agents. Chat and Agent runtime audit events record `cancelled` separately
+from `error`; no prompt, tool arguments, or output are added to audit data.
+
+Cancellation is not transaction rollback. A write tool or external API action
+that completed before Stop cannot be undone, and synchronous work already
+running outside the event loop may finish even though later Agent steps are
+cancelled. This must remain explicit in product copy and acceptance testing.
+
+The existing **Agent Audit & Tracing** administration page is an event viewer,
+not a complete Run operations page. It shows metadata-only events from the
+last 24 hours and can filter by Agent ID or Run ID. Agentic Runs provide
+started/completed/failed events and child Run links, while ordinary Knowledge
+Runs previously had no consistent per-Run summary. The Stop slice begins
+emitting `chat_run_started`, `chat_run_completed`, `chat_run_failed`, and
+`chat_run_cancelled` for both modes. A future **Agent Runs** page should group
+these events into one row per Run with status, duration, user, Team, Agent,
+model route, token/cost coverage, and a parent/child trace timeline. Raw prompts
+and outputs should remain excluded by default.
+
+Focused Agent runtime, Guardrail, and Agent-management regression passes (`100
+passed`). The complete service-free suite passes (`1456 passed, 1 deselected`),
+and Python compile checks, focused Ruff fatal-error checks, TypeScript
+compilation, the production frontend build, and whitespace validation pass.
+
 - Workspace: `/workspaces/NexoraAI`
-- Branch: `feature/runtime-deployment-hardening`
+- Branch: `feature/audio-profiles`
 - Remote safety checkpoint: `feature/external-agent-access` at `326b832`
   before the External Channel foundation changes.
 - Current product-history root: `436fd69 feat: initialize NexoraAI enterprise

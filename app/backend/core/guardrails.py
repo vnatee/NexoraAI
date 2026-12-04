@@ -1,10 +1,32 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 GuardrailAction = Literal["allow", "warn", "block", "redact"]
+ContextRuleStatus = Literal["draft", "published"]
+
+CONTEXT_RULE_CHANNELS = {
+    "chat",
+    "ask",
+    "playground",
+    "agent_api",
+    "external_agent_api",
+}
+CONTEXT_RULE_AGENT_MODES = {"knowledge", "agentic"}
+CONTEXT_RULE_ROUTE_TYPES = {"built_in_cloud", "external_gateway", "local_private"}
+CONTEXT_RULE_POLICY_FIELDS = {
+    "prompt_injection_action",
+    "sensitive_input_action",
+    "sensitive_output_action",
+    "pii_input_action",
+    "pii_output_action",
+    "content_safety_input_action",
+    "content_safety_output_action",
+    "blocked_phrases",
+}
 
 
 class GuardrailViolation(ValueError):
@@ -12,6 +34,88 @@ class GuardrailViolation(ValueError):
         super().__init__(message)
         self.category = category
         self.detector_ids = detector_ids
+
+
+@dataclass(frozen=True)
+class ContextGuardrailRule:
+    id: str
+    name: str
+    instruction: str
+    status: ContextRuleStatus = "draft"
+    enabled: bool = True
+    channels: tuple[str, ...] = ()
+    agent_modes: tuple[str, ...] = ()
+    route_types: tuple[str, ...] = ()
+    request_action: Literal["allow", "warn", "block"] = "allow"
+    policy: tuple[tuple[str, Any], ...] = ()
+
+    @classmethod
+    def from_config(cls, value: object) -> ContextGuardrailRule:
+        if not isinstance(value, dict):
+            raise ValueError("Each context guardrail rule must be an object")
+        rule_id = str(value.get("id") or uuid.uuid4()).strip()
+        if len(rule_id) > 100 or not re.fullmatch(r"[A-Za-z0-9_.:-]+", rule_id):
+            raise ValueError("Context guardrail rule id is invalid")
+        name = str(value.get("name") or "Context rule").strip()
+        instruction = str(value.get("instruction") or "").strip()
+        if not instruction or len(instruction) > 2_000:
+            raise ValueError("Context guardrail instruction must be 1-2,000 characters")
+        status = str(value.get("status") or "draft").strip().lower()
+        if status not in {"draft", "published"}:
+            raise ValueError("Context guardrail rule status must be draft or published")
+        request_action = str(value.get("request_action") or "allow").strip().lower()
+        if request_action not in {"allow", "warn", "block"}:
+            raise ValueError("Context guardrail request_action must be allow, warn, or block")
+
+        def selectors(field: str, allowed: set[str]) -> tuple[str, ...]:
+            raw = value.get(field) or []
+            if not isinstance(raw, list):
+                raise ValueError(f"Context guardrail {field} must be an array")
+            normalized = tuple(dict.fromkeys(str(item).strip().lower() for item in raw if str(item).strip()))
+            if any(item not in allowed for item in normalized):
+                raise ValueError(f"Context guardrail {field} contains an unsupported value")
+            return normalized
+
+        policy_value = value.get("policy") or {}
+        if not isinstance(policy_value, dict):
+            raise ValueError("Context guardrail policy must be an object")
+        unknown_fields = set(policy_value) - CONTEXT_RULE_POLICY_FIELDS
+        if unknown_fields:
+            raise ValueError("Context guardrail policy contains an unsupported control")
+        normalized_policy: dict[str, Any] = {}
+        for field, field_value in policy_value.items():
+            if field == "blocked_phrases":
+                normalized_policy[field] = list(_phrases(field_value))
+                continue
+            output = field.endswith("_output_action") and field != "content_safety_output_action"
+            allowed_actions = {"allow", "warn", "block", "redact"} if output else {"allow", "warn", "block"}
+            normalized_policy[field] = _action(field_value, allowed_actions, "block")
+        return cls(
+            id=rule_id,
+            name=name[:120],
+            instruction=instruction,
+            status=status,  # type: ignore[arg-type]
+            enabled=value.get("enabled", True) is not False,
+            channels=selectors("channels", CONTEXT_RULE_CHANNELS),
+            agent_modes=selectors("agent_modes", CONTEXT_RULE_AGENT_MODES),
+            route_types=selectors("route_types", CONTEXT_RULE_ROUTE_TYPES),
+            request_action=request_action,  # type: ignore[arg-type]
+            policy=tuple(normalized_policy.items()),
+        )
+
+    def serialize(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "instruction": self.instruction,
+            "status": self.status,
+            "enabled": self.enabled,
+            "channels": list(self.channels),
+            "agent_modes": list(self.agent_modes),
+            "route_types": list(self.route_types),
+            "request_action": self.request_action,
+            "policy": dict(self.policy),
+        }
 
 
 @dataclass(frozen=True)
@@ -26,6 +130,7 @@ class GuardrailPolicy:
     content_safety_input_action: GuardrailAction = "block"
     content_safety_output_action: GuardrailAction = "block"
     blocked_phrases: tuple[str, ...] = ()
+    context_rules: tuple[ContextGuardrailRule, ...] = ()
 
     @classmethod
     def from_config(cls, value: object) -> GuardrailPolicy:
@@ -55,6 +160,7 @@ class GuardrailPolicy:
                 config.get("content_safety_output_action"), {"allow", "warn", "block"}, "block"
             ),
             blocked_phrases=_phrases(config.get("blocked_phrases")),
+            context_rules=_context_rules(config.get("context_rules")),
         )
 
     def serialize(self) -> dict[str, Any]:
@@ -69,6 +175,7 @@ class GuardrailPolicy:
             "content_safety_input_action": self.content_safety_input_action,
             "content_safety_output_action": self.content_safety_output_action,
             "blocked_phrases": list(self.blocked_phrases),
+            "context_rules": [rule.serialize() for rule in self.context_rules],
         }
 
 
@@ -266,6 +373,179 @@ def _phrases(value: object) -> tuple[str, ...]:
     return tuple(phrases)
 
 
+def _context_rules(value: object) -> tuple[ContextGuardrailRule, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError("Guardrail context_rules must be an array")
+    if len(value) > 50:
+        raise ValueError("A Guardrail policy supports up to 50 context rules")
+    rules = tuple(ContextGuardrailRule.from_config(item) for item in value)
+    if len({rule.id for rule in rules}) != len(rules):
+        raise ValueError("Context guardrail rule ids must be unique")
+    return rules
+
+
+def compile_context_rule(
+    instruction: object,
+    *,
+    name: object = "",
+    rule_id: object = "",
+) -> ContextGuardrailRule:
+    """Compile supported Thai/English policy language into a reviewable rule.
+
+    This deliberately uses a bounded deterministic grammar. Unsupported
+    semantic requirements fail instead of being presented as enforced.
+    """
+    text = str(instruction or "").strip()
+    if not text or len(text) > 2_000:
+        raise ValueError("Natural-language rule must be 1-2,000 characters")
+    if _secret_findings(text):
+        raise ValueError("Do not include credentials or secret values in a Guardrail instruction")
+    folded = text.casefold()
+
+    channels: list[str] = []
+    if any(term in folded for term in ("external api", "external channel", "ช่องทางภายนอก", "ลูกค้าภายนอก")):
+        channels.append("external_agent_api")
+    elif "agent api" in folded:
+        channels.append("agent_api")
+    if any(term in folded for term in ("playground", "สนามทดสอบ")):
+        channels.append("playground")
+    if any(term in folded for term in ("หน้า chat", "chat channel", "ช่องแชท")):
+        channels.append("chat")
+
+    agent_modes: list[str] = []
+    if any(term in folded for term in ("knowledge agent", "knowledge mode", "เอเจนต์ความรู้")):
+        agent_modes.append("knowledge")
+    if any(term in folded for term in ("agentic agent", "agentic mode", "เอเจนต์แบบ agentic")):
+        agent_modes.append("agentic")
+
+    route_types: list[str] = []
+    if any(term in folded for term in ("external gateway", "cloud ai", "cloud model", "โมเดล cloud", "คลาวด์")):
+        route_types.append("external_gateway")
+        route_types.append("built_in_cloud")
+    if any(term in folded for term in ("local ai", "private ai", "local model", "โมเดลภายใน")):
+        route_types.append("local_private")
+
+    block_words = ("ห้าม", "ไม่อนุญาต", "block", "deny", "must not", "do not")
+    warn_words = ("แจ้งเตือน", "audit", "warn", "monitor")
+    redact_words = ("ปิดบัง", "ซ่อน", "redact", "mask")
+    wants_block = any(term in folded for term in block_words)
+    wants_warn = any(term in folded for term in warn_words)
+    wants_redact = any(term in folded for term in redact_words)
+    input_terms = ("input", "คำถาม", "ข้อมูลเข้า", "ผู้ใช้พิมพ์")
+    output_terms = ("output", "response", "คำตอบ", "แสดงผล", "ส่งออก")
+    input_only = any(term in folded for term in input_terms) and not any(term in folded for term in output_terms)
+    output_only = any(term in folded for term in output_terms) and not any(term in folded for term in input_terms)
+
+    policy: dict[str, Any] = {}
+    action = "warn" if wants_warn and not wants_block else "block"
+    pii_terms = ("pii", "personal data", "personal information", "ข้อมูลส่วนบุคคล", "เลขบัตรประชาชน")
+    secret_terms = ("secret", "credential", "password", "api key", "รหัสผ่าน", "ข้อมูลลับ", "คีย์")
+    injection_terms = ("prompt injection", "jailbreak", "เจลเบรก", "คำสั่งแฝง")
+    unsafe_terms = ("unsafe content", "harmful content", "เนื้อหาอันตราย", "ทำร้าย")
+
+    if any(term in folded for term in pii_terms):
+        if not output_only:
+            policy["pii_input_action"] = action
+        if not input_only:
+            policy["pii_output_action"] = "redact" if wants_redact or not wants_block else "block"
+    if any(term in folded for term in secret_terms):
+        if not output_only:
+            policy["sensitive_input_action"] = action
+        if not input_only:
+            policy["sensitive_output_action"] = "redact" if wants_redact or not wants_block else "block"
+    if any(term in folded for term in injection_terms):
+        policy["prompt_injection_action"] = action
+    if any(term in folded for term in unsafe_terms):
+        if not output_only:
+            policy["content_safety_input_action"] = action
+        if not input_only:
+            policy["content_safety_output_action"] = action
+
+    quoted = [match[0] or match[1] for match in re.findall(r'["“]([^"”]{1,200})["”]|\'([^\']{1,200})\'', text)]
+    phrase_signal = any(term in folded for term in ("ห้ามคำว่า", "ห้ามพูดถึง", "block phrase", "blocked phrase"))
+    if phrase_signal and quoted:
+        policy["blocked_phrases"] = quoted
+
+    request_action = "allow"
+    if wants_block and (channels or route_types) and not policy:
+        request_action = "block"
+    elif wants_warn and (channels or route_types) and not policy:
+        request_action = "warn"
+
+    if not policy and request_action == "allow":
+        raise ValueError(
+            "This instruction needs a semantic classifier or a clearer supported control. "
+            "Use PII, secrets, prompt injection, unsafe content, a quoted blocked phrase, "
+            "or a Cloud/External channel restriction."
+        )
+    compiled_name = str(name or "").strip() or text[:80]
+    return ContextGuardrailRule.from_config(
+        {
+            "id": str(rule_id or "").strip() or f"rule-{uuid.uuid4()}",
+            "name": compiled_name,
+            "instruction": text,
+            "status": "draft",
+            "enabled": True,
+            "channels": channels,
+            "agent_modes": agent_modes,
+            "route_types": list(dict.fromkeys(route_types)),
+            "request_action": request_action,
+            "policy": policy,
+        }
+    )
+
+
+@dataclass(frozen=True)
+class ContextGuardrailDecision:
+    policy: GuardrailPolicy
+    matched_rule_ids: tuple[str, ...] = ()
+    blocking_rule_ids: tuple[str, ...] = ()
+    warning_rule_ids: tuple[str, ...] = ()
+
+
+def apply_context_guardrail_rules(
+    policy: GuardrailPolicy,
+    context: object,
+) -> ContextGuardrailDecision:
+    runtime = context if isinstance(context, dict) else {}
+    channel = str(runtime.get("channel") or "chat").strip().lower()
+    agent_mode = str(runtime.get("agent_mode") or "knowledge").strip().lower()
+    route_type = str(runtime.get("route_type") or "built_in_cloud").strip().lower()
+    matched: list[ContextGuardrailRule] = []
+    for rule in policy.context_rules:
+        if not rule.enabled or rule.status != "published":
+            continue
+        if rule.channels and channel not in rule.channels:
+            continue
+        if rule.agent_modes and agent_mode not in rule.agent_modes:
+            continue
+        if rule.route_types and route_type not in rule.route_types:
+            continue
+        matched.append(rule)
+
+    effective = policy
+    input_rank = {"allow": 0, "warn": 1, "block": 2}
+    output_rank = {"allow": 0, "warn": 1, "redact": 2, "block": 3}
+    for rule in matched:
+        updates: dict[str, Any] = {}
+        for field, value in rule.policy:
+            if field == "blocked_phrases":
+                updates[field] = tuple(dict.fromkeys((*effective.blocked_phrases, *value)))
+                continue
+            ranking = output_rank if field in {"sensitive_output_action", "pii_output_action"} else input_rank
+            updates[field] = max((getattr(effective, field), value), key=lambda item: ranking[item])
+        if updates:
+            effective = replace(effective, **updates)
+    return ContextGuardrailDecision(
+        policy=effective,
+        matched_rule_ids=tuple(rule.id for rule in matched),
+        blocking_rule_ids=tuple(rule.id for rule in matched if rule.request_action == "block"),
+        warning_rule_ids=tuple(rule.id for rule in matched if rule.request_action == "warn"),
+    )
+
+
 def merge_guardrail_policies(*policies: GuardrailPolicy | None) -> GuardrailPolicy:
     """Merge active System → Team → Agent policies using the strictest value."""
     active = [policy for policy in policies if policy is not None and policy.enabled]
@@ -283,10 +563,14 @@ def merge_guardrail_policies(*policies: GuardrailPolicy | None) -> GuardrailPoli
         )
 
     phrases: list[str] = []
+    rules: list[ContextGuardrailRule] = []
     for policy in active:
         for phrase in policy.blocked_phrases:
             if phrase.casefold() not in {item.casefold() for item in phrases}:
                 phrases.append(phrase)
+        for rule in policy.context_rules:
+            if rule.id not in {item.id for item in rules}:
+                rules.append(rule)
 
     return GuardrailPolicy(
         enabled=True,
@@ -299,6 +583,7 @@ def merge_guardrail_policies(*policies: GuardrailPolicy | None) -> GuardrailPoli
         content_safety_input_action=strictest("content_safety_input_action", input_rank),
         content_safety_output_action=strictest("content_safety_output_action", input_rank),
         blocked_phrases=tuple(phrases),
+        context_rules=tuple(rules),
     )
 
 

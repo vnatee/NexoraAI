@@ -730,7 +730,9 @@ from core.guardrails import (
     GuardrailPolicy,
     GuardrailResult,
     GuardrailViolation,
+    apply_context_guardrail_rules,
     blocked_message as guardrail_blocked_message,
+    compile_context_rule,
     evaluate_input as evaluate_guardrail_input,
     evaluate_output as evaluate_guardrail_output,
     merge_guardrail_policies,
@@ -2687,6 +2689,13 @@ async def _execute_ask_request(
     _prepare_usage_request(request_json, context)
     context["conversation_id"] = ensure_conversation_id(request_json.get("conversation_id"))
     await _apply_audio_attachment_context(request_json, context, context["auth_claims"])
+    guardrail_policy, guardrail_audit = await _enforce_input_guardrails(
+        messages=request_json.get("messages"),
+        agent_id=agent_id,
+        team_id=request_json.get("team_id"),
+        auth_claims=context["auth_claims"],
+        execution_context="ask",
+    )
     _apply_agent_llm_profile(context, agent_id)
     await _enforce_llm_quota(
         context.get("auth_claims") or auth_claims, context, request_json, workload="ask"
@@ -2700,6 +2709,7 @@ async def _execute_ask_request(
         select_vision_from_attachments=bool(agent_id),
     )
     await _apply_temporary_attachment_retrieval(request_json, context, auth_claims)
+    await _prepare_guardrail_context(context, guardrail_policy, guardrail_audit)
     approach: Approach
     if _use_vision_approach(context) and CONFIG_ASK_VISION_APPROACH in current_app.config:
         approach = cast(Approach, current_app.config[CONFIG_ASK_VISION_APPROACH])
@@ -2708,6 +2718,7 @@ async def _execute_ask_request(
     result = await approach.run(
         request_json["messages"], context=context, session_state=request_json.get("session_state")
     )
+    result = await _apply_guardrails_to_response(result, guardrail_policy, guardrail_audit)
     await _persist_user_usage(
         context.get("auth_claims") or auth_claims,
         result,
@@ -3027,6 +3038,43 @@ def _guardrail_policy_for_agent(
     )
 
 
+def _guardrail_runtime_context(
+    agent_id: str | None,
+    auth_claims: dict[str, Any],
+    execution_context: str,
+    *,
+    agent_document: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    agent = agent_document if agent_document is not None else get_agent_by_id(agent_id) if agent_id else None
+    config = (agent or {}).get("config") or {}
+    if execution_context == "playground":
+        channel = "playground"
+    elif auth_claims.get("external_channel") is True:
+        channel = "external_agent_api"
+    elif auth_claims.get("auth_provider") == "agent_api_key":
+        channel = "agent_api"
+    elif execution_context == "ask":
+        channel = "ask"
+    else:
+        channel = "chat"
+
+    profile_id = str(config.get("llm_profile_id") or DEFAULT_LLM_PROFILE_ID)
+    profiles: dict[str, LLMProfile] = current_app.config.get(CONFIG_LLM_PROFILES, {})
+    profile = profiles.get(profile_id) or profiles.get(DEFAULT_LLM_PROFILE_ID)
+    route_type = "built_in_cloud"
+    if profile and profile.managed_provider_id == "ai_gateway":
+        route_type = "external_gateway"
+    elif profile and profile.managed_provider_id:
+        provider = get_llm_provider(profile.managed_provider_id)
+        if provider and infer_llm_vendor(provider).id in {"gpustack", "ollama", "vllm", "localai"}:
+            route_type = "local_private"
+    return {
+        "channel": channel,
+        "agent_mode": _effective_agent_mode(config),
+        "route_type": route_type,
+    }
+
+
 async def _enforce_input_guardrails(
     *,
     messages: object,
@@ -3035,6 +3083,7 @@ async def _enforce_input_guardrails(
     auth_claims: dict[str, Any],
     agent_document: dict[str, Any] | None = None,
     execution_context: str = "runtime",
+    run_id: str | None = None,
 ) -> tuple[GuardrailPolicy, AuditTrail]:
     policy = _guardrail_policy_for_agent(
         agent_id, team_id, agent_document=agent_document
@@ -3043,8 +3092,36 @@ async def _enforce_input_guardrails(
         agent_id=str(agent_id or "system"),
         team_id=team_id,
         auth_claims=auth_claims,
+        run_id=run_id,
         execution_context=execution_context,
     )
+    decision = apply_context_guardrail_rules(
+        policy,
+        _guardrail_runtime_context(
+            agent_id,
+            auth_claims,
+            execution_context,
+            agent_document=agent_document,
+        ),
+    )
+    policy = decision.policy
+    if decision.matched_rule_ids:
+        await audit.emit(
+            "guardrail_context_rules_evaluated",
+            status="denied" if decision.blocking_rule_ids else "warning" if decision.warning_rule_ids else "success",
+            source="guardrail",
+            details={
+                "matched_rule_ids": list(decision.matched_rule_ids),
+                "blocking_rule_ids": list(decision.blocking_rule_ids),
+                "warning_rule_ids": list(decision.warning_rule_ids),
+            },
+        )
+    if decision.blocking_rule_ids:
+        raise GuardrailViolation(
+            "This request is blocked by a published contextual Guardrail rule.",
+            category="context_rule",
+            detector_ids=decision.blocking_rule_ids,
+        )
     result = evaluate_guardrail_input(messages, policy)
     if result.findings:
         await audit.emit(
@@ -3209,6 +3286,10 @@ async def _run_langgraph_as_chat_stream(
         approach=approach,
         overrides=context.get("overrides") or {},
         system_prompt=system_prompt,
+        runtime_metadata={
+            "run_id": str(context.get("usage_request_id") or ""),
+            "execution_context": "chat",
+        },
     )
     result = await runtime.run(messages)
     current_app.logger.info(
@@ -3295,6 +3376,8 @@ async def _execute_chat_request(
         agent_id=agent_id,
         team_id=team_id,
         auth_claims=context["auth_claims"],
+        execution_context="chat",
+        run_id=str(context.get("usage_request_id") or ""),
     )
     _apply_agent_llm_profile(context, agent_id)
     await _enforce_llm_quota(
@@ -3338,6 +3421,33 @@ async def _execute_chat_request(
     return guarded_result
 
 
+ACTIVE_CHAT_RUNS: dict[str, tuple[str, asyncio.Task[Any]]] = {}
+
+
+def _chat_run_actor_id(auth_claims: dict[str, Any]) -> str:
+    return str(
+        auth_claims.get("application_user_id")
+        or auth_claims.get("oid")
+        or auth_claims.get("sub")
+        or auth_claims.get("preferred_username")
+        or "unknown"
+    )
+
+
+def _register_active_chat_run(
+    run_id: str, auth_claims: dict[str, Any], task: asyncio.Task[Any] | None = None
+) -> None:
+    active_task = task or asyncio.current_task()
+    if active_task is not None:
+        ACTIVE_CHAT_RUNS[run_id] = (_chat_run_actor_id(auth_claims), active_task)
+
+
+def _unregister_active_chat_run(run_id: str, task: asyncio.Task[Any] | None = None) -> None:
+    active = ACTIVE_CHAT_RUNS.get(run_id)
+    if active is not None and (task is None or active[1] is task):
+        ACTIVE_CHAT_RUNS.pop(run_id, None)
+
+
 @bp.route("/chat", methods=["POST"])
 @authenticated
 async def chat(auth_claims: dict[str, Any]):
@@ -3345,11 +3455,51 @@ async def chat(auth_claims: dict[str, Any]):
         return jsonify({"error": "request must be json"}), 415
     request_json = await request.get_json()
     context = request_json.get("context", {})
+    run_id = _prepare_usage_request(request_json, context)
+    task = asyncio.current_task()
+    _register_active_chat_run(run_id, auth_claims, task)
+    run_audit = AuditTrail(
+        agent_id=str(request_json.get("agent_id") or "system"),
+        team_id=request_json.get("team_id"),
+        auth_claims=auth_claims,
+        run_id=run_id,
+        execution_context="chat",
+    )
     try:
-        return jsonify(await _execute_chat_request(request_json, auth_claims, context))
+        await run_audit.emit("chat_run_started")
+        result = await _execute_chat_request(request_json, auth_claims, context)
+        await run_audit.emit("chat_run_completed")
+        return jsonify(result)
+    except asyncio.CancelledError:
+        await run_audit.emit("chat_run_cancelled", status="cancelled")
+        await _finish_usage_reservation(context, state="released")
+        raise
     except Exception as error:
+        await run_audit.emit(
+            "chat_run_failed",
+            status="error",
+            details={"error_type": type(error).__name__},
+        )
         await _finish_usage_reservation(context, state="released")
         return error_response(error, "/chat")
+    finally:
+        _unregister_active_chat_run(run_id, task)
+
+
+@bp.post("/chat/runs/<run_id>/cancel")
+@authenticated
+async def cancel_chat_run(auth_claims: dict[str, Any], run_id: str):
+    try:
+        normalized_run_id = str(uuid.UUID(str(run_id or "")))
+    except ValueError:
+        return jsonify({"error": "run_id must be a valid UUID"}), 400
+    active = ACTIVE_CHAT_RUNS.get(normalized_run_id)
+    if active is not None and active[0] == _chat_run_actor_id(auth_claims):
+        if not active[1].done():
+            active[1].cancel()
+    # The browser also aborts the original request. Returning an idempotent
+    # acknowledgement avoids disclosing another user's active Run IDs.
+    return jsonify({"run_id": normalized_run_id, "status": "cancellation_requested"}), 202
 
 
 def _agent_invocation_prompt(agent: dict[str, Any]) -> str:
@@ -4202,6 +4352,8 @@ async def chat_stream(auth_claims: dict[str, Any]):
             agent_id=agent_id,
             team_id=team_id,
             auth_claims=context["auth_claims"],
+            execution_context="chat",
+            run_id=str(context.get("usage_request_id") or ""),
         )
     except Exception as error:
         return error_response(error, "/chat/stream")
@@ -4215,6 +4367,17 @@ async def chat_stream(auth_claims: dict[str, Any]):
             ),
             "/chat/stream",
         )
+    run_id = str(context.get("usage_request_id") or "")
+    setup_task = asyncio.current_task()
+    _register_active_chat_run(run_id, auth_claims, setup_task)
+    run_audit = AuditTrail(
+        agent_id=str(agent_id or "system"),
+        team_id=team_id,
+        auth_claims=context.get("auth_claims") or auth_claims,
+        run_id=run_id,
+        execution_context="chat",
+    )
+    await run_audit.emit("chat_run_started")
     app_message = request_json["messages"]
     if not team_id:
         context["auth_claims"] = auth_claims
@@ -4275,11 +4438,37 @@ async def chat_stream(auth_claims: dict[str, Any]):
         @stream_with_context
         async def stream_and_record_usage():
             ndjson_lines = []
+            stream_task = asyncio.current_task()
+            _register_active_chat_run(run_id, auth_claims, stream_task)
             try:
                 async for line in format_as_ndjson(result):
                     ndjson_lines.append(line)
                     yield line
-            finally:
+            except asyncio.CancelledError:
+                await run_audit.emit("chat_run_cancelled", status="cancelled")
+                if ndjson_lines:
+                    try:
+                        await _persist_user_usage(
+                            context.get("auth_claims") or auth_claims,
+                            "".join(ndjson_lines),
+                            "chat",
+                            _usage_metadata(context, agent_id, "chat"),
+                            context,
+                        )
+                    except Exception:
+                        logging.exception("Can't insert cancelled user usage")
+                else:
+                    await _finish_usage_reservation(context, state="released")
+                raise
+            except Exception as error:
+                await run_audit.emit(
+                    "chat_run_failed",
+                    status="error",
+                    details={"error_type": type(error).__name__},
+                )
+                await _finish_usage_reservation(context, state="released")
+                raise
+            else:
                 if ndjson_lines:
                     data_str = "".join(ndjson_lines)
                     try:
@@ -4294,12 +4483,26 @@ async def chat_stream(auth_claims: dict[str, Any]):
                         logging.exception("Can't insert user usage")
                 else:
                     await _finish_usage_reservation(context, state="released")
+                await run_audit.emit("chat_run_completed")
+            finally:
+                _unregister_active_chat_run(run_id, stream_task)
 
         response = await make_response(stream_and_record_usage())
         response.timeout = None  # type: ignore
         response.mimetype = "application/json-lines"
         return response
+    except asyncio.CancelledError:
+        await run_audit.emit("chat_run_cancelled", status="cancelled")
+        await _finish_usage_reservation(context, state="released")
+        _unregister_active_chat_run(run_id, setup_task)
+        raise
     except Exception as error:
+        await run_audit.emit(
+            "chat_run_failed",
+            status="error",
+            details={"error_type": type(error).__name__},
+        )
+        _unregister_active_chat_run(run_id, setup_task)
         await _finish_usage_reservation(context, state="released")
         return error_response(error, "/chat")
 
@@ -5097,6 +5300,59 @@ async def admin_update_guardrail_settings(auth_claims: dict[str, Any]):
         return jsonify({"error": str(error)}), 400
 
 
+def _compile_guardrail_rule_payload(body: dict[str, Any]) -> dict[str, Any]:
+    return compile_context_rule(
+        body.get("instruction"),
+        name=body.get("name"),
+        rule_id=body.get("id"),
+    ).serialize()
+
+
+def _test_guardrail_rule_payload(body: dict[str, Any]) -> dict[str, Any]:
+    raw_rule = dict(body.get("rule") or {})
+    raw_rule["status"] = "published"
+    policy = GuardrailPolicy.from_config({"context_rules": [raw_rule]})
+    context = body.get("context") if isinstance(body.get("context"), dict) else {}
+    decision = apply_context_guardrail_rules(policy, context)
+    direction = str(body.get("direction") or "input").strip().lower()
+    sample = str(body.get("sample_text") or "")
+    if len(sample) > 20_000:
+        raise ValueError("Guardrail test text must be 20,000 characters or fewer")
+    result = (
+        evaluate_guardrail_output(sample, decision.policy)
+        if direction == "output"
+        else evaluate_guardrail_input([{"role": "user", "content": sample}], decision.policy)
+    )
+    return {
+        "matched": bool(decision.matched_rule_ids),
+        "matched_rule_ids": list(decision.matched_rule_ids),
+        "blocked": bool(decision.blocking_rule_ids) or result.blocked,
+        "redacted": result.redacted,
+        "categories": result.audit_details(direction=direction)["categories"],
+        "detector_ids": result.audit_details(direction=direction)["detector_ids"],
+    }
+
+
+@bp.post("/admin/guardrail-rules/compile")
+@authenticated
+async def admin_compile_guardrail_rule(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    try:
+        return jsonify({"rule": _compile_guardrail_rule_payload(await request.get_json() or {})})
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+
+
+@bp.post("/admin/guardrail-rules/test")
+@authenticated
+async def admin_test_guardrail_rule(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    try:
+        return jsonify(_test_guardrail_rule_payload(await request.get_json() or {}))
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+
+
 @bp.get("/admin/chat-history-retention")
 @authenticated
 async def admin_get_chat_history_retention(auth_claims: dict[str, Any]):
@@ -5190,6 +5446,26 @@ async def team_update_guardrail_settings(auth_claims: dict[str, Any], team_id: s
             {"configured": True, "policy": policy, "effective_policy": effective.serialize()}
         )
     except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+
+
+@bp.post("/teams/<team_id>/guardrail-rules/compile")
+@authenticated
+async def team_compile_guardrail_rule(auth_claims: dict[str, Any], team_id: str):
+    _require_team_access(auth_claims, team_id, permission="Manage agents")
+    try:
+        return jsonify({"rule": _compile_guardrail_rule_payload(await request.get_json() or {})})
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+
+
+@bp.post("/teams/<team_id>/guardrail-rules/test")
+@authenticated
+async def team_test_guardrail_rule(auth_claims: dict[str, Any], team_id: str):
+    _require_team_access(auth_claims, team_id, permission="Manage agents")
+    try:
+        return jsonify(_test_guardrail_rule_payload(await request.get_json() or {}))
+    except (TypeError, ValueError) as error:
         return jsonify({"error": str(error)}), 400
 
 

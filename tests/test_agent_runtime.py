@@ -1,3 +1,4 @@
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock
 
@@ -36,6 +37,41 @@ def completion(*, content="", tool_calls=None, usage=None):
             **({"usage": usage} if usage else {}),
         }
     )
+
+
+@pytest.mark.asyncio
+async def test_langgraph_runtime_records_user_cancellation():
+    started = asyncio.Event()
+
+    async def blocking_model(*_args, **_kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    audit = MagicMock()
+    audit.emit = AsyncMock()
+    audit.public_summary.return_value = {"run_id": "run-cancel", "event_count": 1}
+    registry = ToolRegistry(
+        ToolRuntimeContext(agent_id="agent-1", auth_claims={"oid": "user-1"}),
+        audit=audit,
+    )
+    task = asyncio.create_task(
+        AgentRuntime(blocking_model, registry).run(
+            [{"role": "user", "content": "long task"}]
+        )
+    )
+    await started.wait()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    cancelled = [
+        call
+        for call in audit.emit.await_args_list
+        if call.args and call.args[0] == "agent_run_cancelled"
+    ]
+    assert len(cancelled) == 1
+    assert cancelled[0].kwargs["status"] == "cancelled"
 
 
 @pytest.mark.asyncio

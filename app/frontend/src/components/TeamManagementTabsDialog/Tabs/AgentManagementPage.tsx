@@ -70,7 +70,9 @@ import {
     MessagingConnection,
     MessagingBindingData,
     IntegrationConnectionSummary,
+    ContextGuardrailRule,
     DataGroupDisplay,
+    compileGuardrailRule,
     get_audio_options,
     publish_agent_revision
 } from "../../../api";
@@ -162,7 +164,8 @@ const DEFAULT_GUARDRAILS = {
     pii_output_action: "redact" as const,
     content_safety_input_action: "block" as const,
     content_safety_output_action: "block" as const,
-    blocked_phrases: [] as string[]
+    blocked_phrases: [] as string[],
+    context_rules: [] as ContextGuardrailRule[]
 };
 
 const PROMPT_FIELDS: Array<{ key: keyof Prompt; label: string; placeholder: string }> = [
@@ -887,6 +890,10 @@ export function AgentDialog({
     const [webSearchConnections, setWebSearchConnections] = useState<IntegrationConnectionSummary[]>([]);
     const [knowledgeDataGroups, setKnowledgeDataGroups] = useState<DataGroupDisplay[]>([]);
     const [knowledgeDataGroupsLoading, setKnowledgeDataGroupsLoading] = useState(false);
+    const [agentRuleName, setAgentRuleName] = useState("");
+    const [agentRuleInstruction, setAgentRuleInstruction] = useState("");
+    const [agentRulePreview, setAgentRulePreview] = useState<ContextGuardrailRule | null>(null);
+    const [agentRuleCompiling, setAgentRuleCompiling] = useState(false);
     const [webSearchConfigured, setWebSearchConfigured] = useState(false);
     const [webSearchProvider, setWebSearchProvider] = useState<string | null>(null);
 
@@ -1232,6 +1239,28 @@ export function AgentDialog({
     const knowledgeScopeError = !templateOnly && config.knowledge_scope_mode === "agent_managed" && (config.knowledge_data_group_ids?.length ?? 0) === 0
         ? "Select at least one Data Group for Agent-managed Knowledge."
         : "";
+    const compileAgentRule = async () => {
+        if (!teamId || !agentRuleInstruction.trim()) return;
+        setAgentRuleCompiling(true);
+        try {
+            const token = await getToken(instance);
+            if (!token) throw new Error("Authentication required");
+            setAgentRulePreview(await compileGuardrailRule(agentRuleInstruction, agentRuleName, token, teamId));
+        } catch (reason) {
+            showNotification(reason instanceof Error ? reason.message : "Unable to compile Guardrail rule", "error");
+            setAgentRulePreview(null);
+        } finally {
+            setAgentRuleCompiling(false);
+        }
+    };
+    const setAgentContextRules = (rules: ContextGuardrailRule[]) => setConfig({
+        ...config,
+        guardrails: {
+            ...DEFAULT_GUARDRAILS,
+            ...(config.guardrails ?? {}),
+            context_rules: rules
+        }
+    });
     const selectAgentIcon = (file?: File) => {
         if (!file) return;
         if (file.size > 2 * 1024 * 1024) {
@@ -1815,6 +1844,87 @@ export function AgentDialog({
                                             }
                                             helperText="Optional literal phrases to block, separated by commas. Matching is case-insensitive."
                                         />
+                                        {!templateOnly && (
+                                            <Paper variant="outlined" sx={{ p: 1.5 }}>
+                                                <Stack spacing={1.5}>
+                                                    <Box>
+                                                        <Typography fontWeight={600}>Agent context rules</Typography>
+                                                        <Typography variant="caption" color="text.secondary">
+                                                            Write a Thai or English restriction. The backend compiles it into deterministic controls; it is never appended to the Agent prompt. Save or publish the Agent changes to apply the selected status.
+                                                        </Typography>
+                                                    </Box>
+                                                    <TextField
+                                                        size="small"
+                                                        label="Rule name"
+                                                        disabled={isFieldDisabled}
+                                                        value={agentRuleName}
+                                                        onChange={event => setAgentRuleName(event.target.value)}
+                                                    />
+                                                    <TextField
+                                                        multiline
+                                                        minRows={2}
+                                                        label="Plain-language instruction"
+                                                        disabled={isFieldDisabled}
+                                                        value={agentRuleInstruction}
+                                                        onChange={event => {
+                                                            setAgentRuleInstruction(event.target.value);
+                                                            setAgentRulePreview(null);
+                                                        }}
+                                                        helperText="Example: ห้ามแสดงข้อมูลส่วนบุคคลในคำตอบ ให้ปิดบังข้อมูล"
+                                                    />
+                                                    {!isFieldDisabled && (
+                                                        <Stack direction="row" justifyContent="flex-end">
+                                                            <Button size="small" disabled={agentRuleCompiling || !agentRuleInstruction.trim()} onClick={() => void compileAgentRule()}>
+                                                                {agentRuleCompiling ? "Compiling…" : "Compile & preview"}
+                                                            </Button>
+                                                        </Stack>
+                                                    )}
+                                                    {agentRulePreview && (
+                                                        <Alert
+                                                            severity="info"
+                                                            action={
+                                                                <Button
+                                                                    size="small"
+                                                                    onClick={() => {
+                                                                        setAgentContextRules([...(config.guardrails?.context_rules ?? []), agentRulePreview]);
+                                                                        setAgentRulePreview(null);
+                                                                        setAgentRuleName("");
+                                                                        setAgentRuleInstruction("");
+                                                                    }}
+                                                                >
+                                                                    Add draft
+                                                                </Button>
+                                                            }
+                                                        >
+                                                            Context: {[...agentRulePreview.channels, ...agentRulePreview.agent_modes, ...agentRulePreview.route_types].join(", ") || "all"}
+                                                            {agentRulePreview.request_action !== "allow" ? ` · Request: ${agentRulePreview.request_action}` : ""}
+                                                            {Object.keys(agentRulePreview.policy).length ? ` · Controls: ${Object.entries(agentRulePreview.policy).map(([key, value]) => `${key}=${Array.isArray(value) ? value.join(", ") : value}`).join("; ")}` : ""}
+                                                        </Alert>
+                                                    )}
+                                                    {(config.guardrails?.context_rules ?? []).map(rule => (
+                                                        <Paper key={rule.id} variant="outlined" sx={{ p: 1 }}>
+                                                            <Stack direction={{ xs: "column", md: "row" }} alignItems={{ md: "center" }} justifyContent="space-between" spacing={1}>
+                                                                <Box>
+                                                                    <Typography variant="body2" fontWeight={600}>{rule.name}</Typography>
+                                                                    <Typography variant="caption" color="text.secondary">{rule.instruction}</Typography>
+                                                                </Box>
+                                                                <Stack direction="row" spacing={0.5} alignItems="center">
+                                                                    <Chip size="small" color={rule.status === "published" ? "success" : "default"} label={rule.status === "published" ? "Published" : "Draft"} />
+                                                                    {!isFieldDisabled && (
+                                                                        <>
+                                                                            <Button size="small" onClick={() => setAgentContextRules((config.guardrails?.context_rules ?? []).map(item => item.id === rule.id ? { ...item, status: item.status === "published" ? "draft" : "published" } : item))}>
+                                                                                {rule.status === "published" ? "Mark as draft" : "Mark as published"}
+                                                                            </Button>
+                                                                            <Button size="small" color="error" onClick={() => setAgentContextRules((config.guardrails?.context_rules ?? []).filter(item => item.id !== rule.id))}>Delete</Button>
+                                                                        </>
+                                                                    )}
+                                                                </Stack>
+                                                            </Stack>
+                                                        </Paper>
+                                                    ))}
+                                                </Stack>
+                                            </Paper>
+                                        )}
                                         <Alert severity="info">
                                             Guardrail audit events store detector names and counts only—not prompts, secrets, or model output.
                                         </Alert>

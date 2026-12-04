@@ -9,6 +9,7 @@ import appLogo from "../../assets/classic_icon-bg.png";
 import styles from "./Chat.module.css";
 
 import {
+    cancelChatRunApi,
     chatApi,
     configApi,
     RetrievalMode,
@@ -98,6 +99,12 @@ const DATA_SCOPES = [
     { key: "personal", label: "Personal" }
 ] as const;
 
+const agentRoleSummary = (agent?: Agent | null): string => {
+    const role = String(agent?.prompt?.role || "").replace(/\s+/g, " ").trim();
+    if (!role) return "No role provided.";
+    return role.length <= 160 ? role : `${role.slice(0, 157).trimEnd()}…`;
+};
+
 type DataScope = (typeof DATA_SCOPES)[number]["key"];
 
 type AgentUIPrefs = {
@@ -109,6 +116,13 @@ type AgentUIPrefsResolved = {
     agentId: string | null;
     selectedScopes: DataScope[];
     selectedDataGroupIds: any[];
+};
+
+type ActiveChatRun = {
+    runId: string;
+    controller: AbortController;
+    token?: string;
+    stopRequested: boolean;
 };
 
 const Chat = () => {
@@ -141,6 +155,8 @@ const Chat = () => {
     const lastQuestionRef = useRef<string>("");
     const conversationIdRef = useRef<string>(crypto.randomUUID());
     const chatMessageStreamEnd = useRef<HTMLDivElement | null>(null);
+    const activeChatRunRef = useRef<ActiveChatRun | null>(null);
+    const streamedAnswersRef = useRef<[user: string, response: ChatAppResponse][] | null>(null);
 
     const [isLoading, setIsLoading] = useState<boolean>(false);
     const [evidenceJobProgress, setEvidenceJobProgress] = useState<{ stage: string; percent: number }>();
@@ -453,7 +469,9 @@ const Chat = () => {
                         ...askResponse,
                         message: { content: answer, role: askResponse.message.role }
                     };
-                    setStreamedAnswers([...answers, [question, latestResponse]]);
+                    const nextStreamedAnswers: [string, ChatAppResponse][] = [...answers, [question, latestResponse]];
+                    streamedAnswersRef.current = nextStreamedAnswers;
+                    setStreamedAnswers(nextStreamedAnswers);
                     resolve(null);
                 }, 33);
             });
@@ -648,6 +666,12 @@ const Chat = () => {
         evidenceOptions?: EvidenceMatrixOptions,
         audio?: PreparedAudioInput[]
     ) => {
+        if (activeChatRunRef.current) return;
+        const runId = crypto.randomUUID();
+        const controller = new AbortController();
+        const activeRun: ActiveChatRun = { runId, controller, stopRequested: false };
+        activeChatRunRef.current = activeRun;
+        streamedAnswersRef.current = null;
         lastQuestionRef.current = question;
 
         const requestIndex = answers.length;
@@ -675,9 +699,10 @@ const Chat = () => {
         const savedPrompts = JSON.parse(localStorage.getItem("activePrompts") || "{}");
         const prompt = savedPrompts[email] || "";
 
-        const token = client ? await getToken(client) : undefined;
-
         try {
+            const token = client ? await getToken(client) : undefined;
+            activeRun.token = token;
+            if (controller.signal.aborted) throw new DOMException("Response stopped by user", "AbortError");
             const rawActiveAgent = Storage.get(STORAGE_KEYS.ACTIVE_AGENT);
             const activeAgent = JSON.parse(rawActiveAgent as string);
             const agentName = activeAgent ? activeAgent?.agent_name : "";
@@ -702,7 +727,8 @@ const Chat = () => {
             ]);
 
             const request: ChatAppRequest = {
-                usage_request_id: crypto.randomUUID(),
+                usage_request_id: runId,
+                run_id: runId,
                 messages: [...messages, { content: question, role: "user" }],
                 ...(attachments.length ? { attachments } : {}),
                 ...(documents.length ? { document_attachment_ids: documents.map(document => document.id) } : {}),
@@ -758,8 +784,12 @@ const Chat = () => {
             request["api_result"] = api_result ? api_result : null;
             if (evidenceOptions?.evidenceMatrix) {
                 const finalResponse = withAgentHistoryMetadata(
-                    applyYesNoUI(await runEvidenceMatrixJobApi("chat", request, token, job =>
-                        setEvidenceJobProgress({ stage: job.stage, percent: job.progress_percent })
+                    applyYesNoUI(await runEvidenceMatrixJobApi(
+                        "chat",
+                        request,
+                        token,
+                        job => setEvidenceJobProgress({ stage: job.stage, percent: job.progress_percent }),
+                        controller.signal
                     ))
                 );
                 setAnswers([...answers, [question, finalResponse]]);
@@ -775,7 +805,7 @@ const Chat = () => {
                 setSpeechUrls([...speechUrls, null]);
                 return;
             }
-            const response = await chatApi(request, shouldStream, token);
+            const response = await chatApi(request, shouldStream, token, controller.signal);
             if (!response.body) {
                 throw Error("No response body");
             }
@@ -831,12 +861,58 @@ const Chat = () => {
             }
             setSpeechUrls([...speechUrls, null]);
         } catch (e) {
-            setError(e);
+            if (activeRun.stopRequested && controller.signal.aborted) {
+                const partial = (
+                    streamedAnswersRef.current as Array<[string, ChatAppResponse]> | null
+                )?.[answers.length]?.[1];
+                const partialContent = partial?.message?.content?.trim() || "";
+                const stoppedResponse: ChatAppResponse = {
+                    ...(partial ?? {} as ChatAppResponse),
+                    message: {
+                        role: "assistant",
+                        content: partialContent
+                            ? `${partialContent}\n\n_Response stopped by user._`
+                            : "_Response stopped by user._"
+                    },
+                    delta: { role: "assistant", content: "" },
+                    context: partial?.context ?? ({ data_points: [], followup_questions: null, thoughts: [] } as ChatAppResponse["context"]),
+                    session_state: partial?.session_state ?? conversationIdRef.current
+                };
+                const nextAnswers: [string, ChatAppResponse][] = [...answers, [question, stoppedResponse]];
+                setAnswers(nextAnswers);
+                setStreamedAnswers([]);
+                setSpeechUrls([...speechUrls, null]);
+                if (historyProvider !== HistoryProviderOptions.None) {
+                    void historyManager.addItem(
+                        stoppedResponse.session_state,
+                        nextAnswers,
+                        activeRun.token,
+                        selectTeamData?._id,
+                        conversationIdRef.current
+                    );
+                }
+            } else {
+                setError(e);
+            }
         } finally {
+            if (activeChatRunRef.current?.runId === runId) activeChatRunRef.current = null;
             setIsLoading(false);
             setIsStreaming(false);
             setEvidenceJobProgress(undefined);
         }
+    };
+
+    const stopCurrentResponse = () => {
+        const activeRun = activeChatRunRef.current;
+        if (!activeRun || activeRun.stopRequested) return;
+        activeRun.stopRequested = true;
+        activeRun.controller.abort();
+        setIsLoading(false);
+        setIsStreaming(false);
+        void cancelChatRunApi(activeRun.runId, activeRun.token).catch(() => {
+            // Aborting the original request is the primary cancellation path.
+            // The server endpoint is a second signal for an active Agent run.
+        });
     };
 
     const clearChat = () => {
@@ -1589,7 +1665,7 @@ const Chat = () => {
                         ) : (
                             <AgentSelectionSummary
                                 agentName={selectedAgent?.agent_name}
-                                agentDescription={selectedAgent?.prompt?.task?.trim() || selectedAgent?.prompt?.role?.trim()}
+                                agentDescription={selectedAgent ? agentRoleSummary(selectedAgent) : undefined}
                                 teamName={selectTeamData?.name}
                                 selectedScopes={selectedScopes}
                                 selectedDataGroups={selectedDataGroupNames}
@@ -1711,7 +1787,9 @@ const Chat = () => {
                             <QuestionInput
                                 clearOnSend
                                 placeholder={t("defaultExamples.placeholder")}
-                                disabled={isLoading}
+                                disabled={isLoading || isStreaming}
+                                isRunning={isLoading || isStreaming}
+                                onStop={stopCurrentResponse}
                                 onSend={(question, attachments, documents, evidenceOptions, audio) =>
                                     makeApiRequest(question, undefined, attachments, documents, evidenceOptions, audio)
                                 }
@@ -2106,7 +2184,7 @@ const Chat = () => {
                                 return (
                                     <Tooltip
                                         key={agent._id}
-                                        title={agent.prompt?.task?.trim() || agent.prompt?.role?.trim() || "No description provided."}
+                                        title={agentRoleSummary(agent)}
                                         placement="right"
                                         arrow
                                         enterDelay={400}

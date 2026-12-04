@@ -1,3 +1,4 @@
+import asyncio
 import json
 import operator
 import re
@@ -459,6 +460,17 @@ class AgentRuntime:
                 )
                 result["trace"] = self.tools.audit.public_summary()
             return result
+        except asyncio.CancelledError:
+            if self.tools.audit:
+                await self.tools.audit.emit(
+                    "agent_run_cancelled",
+                    status="cancelled",
+                    details={
+                        "tool_calls": len(self.tools.execution_log),
+                        "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                    },
+                )
+            raise
         except Exception as error:
             if self.tools.audit:
                 await self.tools.audit.emit(

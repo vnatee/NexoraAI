@@ -153,6 +153,7 @@ export type ChatAppRequestContext = {
 
 export type ChatAppRequest = {
     usage_request_id?: string;
+    run_id?: string;
     messages: ResponseMessage[];
     attachments?: ChatAttachmentInput[];
     document_attachment_ids?: string[];
@@ -1260,6 +1261,37 @@ export interface AgentGuardrailPolicy {
     content_safety_input_action: "allow" | "warn" | "block";
     content_safety_output_action: "allow" | "warn" | "block";
     blocked_phrases: string[];
+    context_rules?: ContextGuardrailRule[];
+}
+
+export interface ContextGuardrailRule {
+    id: string;
+    name: string;
+    instruction: string;
+    status: "draft" | "published";
+    enabled: boolean;
+    channels: Array<"chat" | "ask" | "playground" | "agent_api" | "external_agent_api">;
+    agent_modes: Array<"knowledge" | "agentic">;
+    route_types: Array<"built_in_cloud" | "external_gateway" | "local_private">;
+    request_action: "allow" | "warn" | "block";
+    policy: Partial<Pick<AgentGuardrailPolicy,
+        | "prompt_injection_action"
+        | "sensitive_input_action"
+        | "sensitive_output_action"
+        | "pii_input_action"
+        | "pii_output_action"
+        | "content_safety_input_action"
+        | "content_safety_output_action"
+        | "blocked_phrases">>;
+}
+
+export interface ContextGuardrailTestResult {
+    matched: boolean;
+    matched_rule_ids: string[];
+    blocked: boolean;
+    redacted: boolean;
+    categories: string[];
+    detector_ids: string[];
 }
 
 export interface GuardrailSettingsResponse {

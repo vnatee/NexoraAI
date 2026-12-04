@@ -65,7 +65,13 @@ export function AgentAuditManagement() {
                             <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ md: "center" }}>
                                 <Chip
                                     size="small"
-                                    color={event.status === "ok" ? "success" : event.status === "policy_denied" ? "warning" : "error"}
+                                    color={
+                                        event.status === "ok"
+                                            ? "success"
+                                            : event.status === "policy_denied" || event.status === "cancelled"
+                                              ? "warning"
+                                              : "error"
+                                    }
                                     label={event.status}
                                 />
                                 <Typography fontWeight={600}>{event.event_type}</Typography>

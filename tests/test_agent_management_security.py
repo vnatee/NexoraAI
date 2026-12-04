@@ -840,6 +840,52 @@ async def test_team_guardrail_settings_are_normalized_before_save(client, monkey
 
 
 @pytest.mark.asyncio
+async def test_team_guardrail_rule_compile_and_test_require_manage_agents(client, monkeypatch):
+    calls = []
+
+    def require_access(claims, team_id, *, permission=None):
+        calls.append((team_id, permission))
+        return {"_id": "user-1"}, {"_id": team_id}
+
+    monkeypatch.setattr(backend_app, "_require_team_access", require_access)
+
+    compiled_response = await client.post(
+        "/teams/team-1/guardrail-rules/compile",
+        json={"name": "External protection", "instruction": "Block PII input on External API"},
+    )
+    compiled = (await compiled_response.get_json())["rule"]
+
+    assert compiled_response.status_code == 200
+    assert compiled["status"] == "draft"
+    assert compiled["channels"] == ["external_agent_api"]
+    assert compiled["policy"]["pii_input_action"] == "block"
+
+    tested_response = await client.post(
+        "/teams/team-1/guardrail-rules/test",
+        json={
+            "rule": compiled,
+            "sample_text": "Contact person@example.com",
+            "direction": "input",
+            "context": {
+                "channel": "external_agent_api",
+                "agent_mode": "knowledge",
+                "route_type": "built_in_cloud",
+            },
+        },
+    )
+    tested = await tested_response.get_json()
+
+    assert tested_response.status_code == 200
+    assert tested["matched"] is True
+    assert tested["blocked"] is True
+    assert tested["categories"] == ["pii"]
+    assert calls == [
+        ("team-1", "Manage agents"),
+        ("team-1", "Manage agents"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_team_chat_history_retention_requires_manage_agents(client, monkeypatch):
     calls = []
 
