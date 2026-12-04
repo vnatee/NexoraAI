@@ -8,7 +8,13 @@ import {
     Chip,
     CircularProgress,
     Divider,
+    Dialog,
+    DialogActions,
+    DialogContent,
+    DialogTitle,
+    MenuItem,
     Stack,
+    TextField,
     Typography
 } from "@mui/material";
 import RefreshIcon from "@mui/icons-material/Refresh";
@@ -16,10 +22,11 @@ import StorageOutlinedIcon from "@mui/icons-material/StorageOutlined";
 import HubOutlinedIcon from "@mui/icons-material/HubOutlined";
 import WorkHistoryOutlinedIcon from "@mui/icons-material/WorkHistoryOutlined";
 import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
+import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import { useMsal } from "@azure/msal-react";
 
-import { getSystemHealthApi } from "../../api/api";
-import { IntegrationKind, SystemHealthSnapshot, SystemHealthStatus } from "../../api/models";
+import { getSystemHealthApi, listSystemOperationEventsApi, updateSystemEventRetentionApi } from "../../api/api";
+import { IntegrationKind, SystemHealthSnapshot, SystemHealthStatus, SystemOperationEvent } from "../../api/models";
 import { getToken } from "../../authConfig";
 
 const KIND_LABELS: Record<IntegrationKind, string> = {
@@ -52,6 +59,19 @@ const formatBytes = (value: number) => {
     return `${(value / 1024 ** index).toFixed(index >= 3 ? 1 : 0)} ${units[index]}`;
 };
 
+const formatUptime = (seconds: number) => {
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    return [days ? `${days}d` : "", hours ? `${hours}h` : "", `${minutes}m`].filter(Boolean).join(" ");
+};
+
+const eventColor = (severity: SystemOperationEvent["severity"]) => {
+    if (severity === "ERROR" || severity === "CRITICAL") return "error" as const;
+    if (severity === "WARNING") return "warning" as const;
+    return "info" as const;
+};
+
 function Metric({ label, value, tone = "default" }: { label: string; value: number; tone?: "default" | "warning" | "error" }) {
     return (
         <Card variant="outlined" sx={{ minWidth: 150, borderColor: tone === "error" ? "error.light" : tone === "warning" ? "warning.light" : "divider" }}>
@@ -68,6 +88,37 @@ export function SystemHealthManagement() {
     const [snapshot, setSnapshot] = useState<SystemHealthSnapshot | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
+    const [message, setMessage] = useState("");
+    const [events, setEvents] = useState<SystemOperationEvent[]>([]);
+    const [eventLoading, setEventLoading] = useState(false);
+    const [eventSeverity, setEventSeverity] = useState("");
+    const [eventService, setEventService] = useState("");
+    const [eventHours, setEventHours] = useState(24);
+    const [retentionDays, setRetentionDays] = useState(30);
+    const [retentionDraft, setRetentionDraft] = useState(30);
+    const [retentionSaving, setRetentionSaving] = useState(false);
+    const [retentionConfirmOpen, setRetentionConfirmOpen] = useState(false);
+
+    const loadEvents = useCallback(async (overrides: { severity?: string; service?: string; hours?: number } = {}) => {
+        setEventLoading(true);
+        try {
+            const token = await getToken(instance);
+            if (!token) throw new Error("No authentication token");
+            const response = await listSystemOperationEventsApi({
+                severity: overrides.severity ?? eventSeverity,
+                service: overrides.service ?? eventService,
+                hours: overrides.hours ?? eventHours,
+                limit: 200
+            }, token);
+            setEvents(response.events);
+            setRetentionDays(response.retention_days);
+            setRetentionDraft(response.retention_days);
+        } catch (value) {
+            setError(value instanceof Error ? value.message : "Unable to load system events");
+        } finally {
+            setEventLoading(false);
+        }
+    }, [eventHours, eventService, eventSeverity, instance]);
 
     const load = useCallback(async (showSpinner = true) => {
         if (showSpinner) setLoading(true);
@@ -75,31 +126,54 @@ export function SystemHealthManagement() {
         try {
             const token = await getToken(instance);
             if (!token) throw new Error("No authentication token");
-            setSnapshot(await getSystemHealthApi(token));
+            const health = await getSystemHealthApi(token);
+            setSnapshot(health);
+            await loadEvents();
         } catch (value) {
             setError(value instanceof Error ? value.message : "Unable to load system health");
         } finally {
             if (showSpinner) setLoading(false);
         }
-    }, [instance]);
+    }, [instance, loadEvents]);
 
     useEffect(() => {
         void load();
-    }, [load]);
+    }, [instance]);
+
+    const saveRetention = async () => {
+        setRetentionSaving(true);
+        setError("");
+        setMessage("");
+        try {
+            const token = await getToken(instance);
+            if (!token) throw new Error("No authentication token");
+            const days = await updateSystemEventRetentionApi(retentionDraft, token);
+            setRetentionDays(days);
+            setRetentionDraft(days);
+            if (eventHours > days * 24) setEventHours(days * 24);
+            setMessage(`System events will be retained for ${days} days.`);
+            setRetentionConfirmOpen(false);
+        } catch (value) {
+            setError(value instanceof Error ? value.message : "Unable to update system event retention");
+        } finally {
+            setRetentionSaving(false);
+        }
+    };
 
     return (
         <Stack spacing={2.5} sx={{ pt: 1 }}>
             <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" alignItems={{ xs: "flex-start", sm: "center" }} gap={1}>
                 <Box>
-                    <Typography variant="h6">System Health</Typography>
+                    <Typography variant="h6">System operations</Typography>
                     <Typography variant="body2" color="text.secondary">
-                        On-demand system-wide snapshot. Data changes only when this page opens or you select Refresh.
+                        Health, runtime capacity and metadata-only operational events. Raw logs, prompts, tool output and credentials are not collected here.
                     </Typography>
                 </Box>
-                <Button startIcon={<RefreshIcon />} variant="outlined" onClick={() => void load()} disabled={loading}>Refresh</Button>
+                <Button startIcon={<RefreshIcon />} variant="outlined" onClick={() => void load()} disabled={loading} sx={{ width: { xs: "100%", sm: 148 }, height: 40 }}>Refresh</Button>
             </Stack>
 
             {error && <Alert severity="error">{error}</Alert>}
+            {message && <Alert severity="success" onClose={() => setMessage("")}>{message}</Alert>}
             {loading && !snapshot ? (
                 <Box textAlign="center" py={6}><CircularProgress /></Box>
             ) : snapshot && (
@@ -110,6 +184,22 @@ export function SystemHealthManagement() {
                             Last checked {new Date(snapshot.checked_at).toLocaleString()}
                         </Typography>
                     </Stack>
+
+                    <Card variant="outlined">
+                        <CardContent>
+                            <Stack direction="row" spacing={1} alignItems="center" mb={2}>
+                                <InfoOutlinedIcon color="primary" />
+                                <Typography fontWeight={700}>Application instance</Typography>
+                            </Stack>
+                            <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 1.5 }}>
+                                <OperationValue label="Environment" value={snapshot.deployment.environment} />
+                                <OperationValue label="Version" value={snapshot.deployment.version || "Not provided"} />
+                                <OperationValue label="Process uptime" value={formatUptime(snapshot.deployment.uptime_seconds)} />
+                                <OperationValue label="Process started" value={new Date(snapshot.deployment.process_started_at).toLocaleString()} />
+                                <OperationValue label="Restart count" value={snapshot.deployment.restart_count ?? "Unavailable"} detail={snapshot.deployment.restart_count_note} />
+                            </Box>
+                        </CardContent>
+                    </Card>
 
                     <Card variant="outlined">
                         <CardContent>
@@ -208,9 +298,162 @@ export function SystemHealthManagement() {
                             </Box>
                         </CardContent>
                     </Card>
+
+                    <Card variant="outlined">
+                        <CardContent>
+                            <Stack direction={{ xs: "column", lg: "row" }} justifyContent="space-between" alignItems={{ xs: "stretch", lg: "center" }} gap={2} mb={2}>
+                                <Box>
+                                    <Typography fontWeight={700}>Recent system events</Typography>
+                                    <Typography variant="body2" color="text.secondary">
+                                        Error and service-status metadata retained for {retentionDays} days. Message bodies and stack traces are excluded.
+                                    </Typography>
+                                </Box>
+                                <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems="stretch" sx={{ flexShrink: 0 }}>
+                                    <TextField
+                                        select
+                                        size="small"
+                                        label="Severity"
+                                        value={eventSeverity}
+                                        InputLabelProps={{ shrink: true }}
+                                        SelectProps={{
+                                            displayEmpty: true,
+                                            renderValue: selected => {
+                                                const value = String(selected ?? "");
+                                                if (!value) return "All severity";
+                                                return value.charAt(0) + value.slice(1).toLowerCase();
+                                            }
+                                        }}
+                                        onChange={event => {
+                                            setEventSeverity(event.target.value);
+                                            void loadEvents({ severity: event.target.value });
+                                        }}
+                                        sx={{ width: { xs: "100%", sm: 148 }, "& .MuiInputBase-root": { height: 40 } }}
+                                    >
+                                        <MenuItem value="">All severity</MenuItem>
+                                        <MenuItem value="ERROR">Error</MenuItem>
+                                        <MenuItem value="CRITICAL">Critical</MenuItem>
+                                        <MenuItem value="WARNING">Warning</MenuItem>
+                                        <MenuItem value="INFO">Info</MenuItem>
+                                    </TextField>
+                                    <TextField
+                                        select
+                                        size="small"
+                                        label="Time window"
+                                        value={eventHours}
+                                        onChange={event => {
+                                            const value = Number(event.target.value);
+                                            setEventHours(value);
+                                            void loadEvents({ hours: value });
+                                        }}
+                                        sx={{ width: { xs: "100%", sm: 168 }, "& .MuiInputBase-root": { height: 40 } }}
+                                    >
+                                        <MenuItem value={1}>Last hour</MenuItem>
+                                        <MenuItem value={24}>Last 24 hours</MenuItem>
+                                        <MenuItem value={168}>Last 7 days</MenuItem>
+                                        <MenuItem value={720}>Last 30 days</MenuItem>
+                                        {retentionDays > 30 && <MenuItem value={retentionDays * 24}>Retention period</MenuItem>}
+                                    </TextField>
+                                    <TextField
+                                        select
+                                        size="small"
+                                        label="Service"
+                                        value={eventService}
+                                        InputLabelProps={{ shrink: true }}
+                                        SelectProps={{
+                                            displayEmpty: true,
+                                            renderValue: selected => {
+                                                const value = String(selected ?? "");
+                                                if (!value) return "All services";
+                                                if (value === snapshot.deployment.service_name) return snapshot.deployment.service_name;
+                                                return snapshot.services.find(service => service.id === value)?.name ?? value;
+                                            }
+                                        }}
+                                        onChange={event => {
+                                            setEventService(event.target.value);
+                                            void loadEvents({ service: event.target.value });
+                                        }}
+                                        sx={{ width: { xs: "100%", sm: 148 }, "& .MuiInputBase-root": { height: 40 } }}
+                                    >
+                                        <MenuItem value="">All services</MenuItem>
+                                        <MenuItem value={snapshot.deployment.service_name}>{snapshot.deployment.service_name}</MenuItem>
+                                        {snapshot.services
+                                            .filter(service => service.id !== snapshot.deployment.service_name)
+                                            .map(service => <MenuItem key={service.id} value={service.id}>{service.name}</MenuItem>)}
+                                    </TextField>
+                                    <TextField
+                                        select
+                                        size="small"
+                                        label="Log retention"
+                                        value={retentionDraft}
+                                        onChange={event => setRetentionDraft(Number(event.target.value))}
+                                        sx={{ width: { xs: "100%", sm: 148 }, "& .MuiInputBase-root": { height: 40 } }}
+                                    >
+                                        {[30, 60, 90, 180, 365].map(value => <MenuItem key={value} value={value}>{value} days</MenuItem>)}
+                                    </TextField>
+                                    <Button
+                                        variant="contained"
+                                        disabled={retentionDraft === retentionDays}
+                                        onClick={() => setRetentionConfirmOpen(true)}
+                                        sx={{ width: { xs: "100%", sm: 148 }, height: 40, whiteSpace: "nowrap" }}
+                                    >
+                                        Save retention
+                                    </Button>
+                                </Stack>
+                            </Stack>
+                            {eventLoading ? <Box textAlign="center" py={3}><CircularProgress size={28} /></Box> : <Stack divider={<Divider flexItem />}>
+                                {events.map(event => (
+                                    <Stack key={event._id} direction={{ xs: "column", md: "row" }} gap={1} py={1.25} alignItems={{ md: "center" }}>
+                                        <Chip size="small" color={eventColor(event.severity)} label={event.severity} sx={{ alignSelf: { xs: "flex-start", md: "center" }, minWidth: 82 }} />
+                                        <Box sx={{ minWidth: 0, flex: 1 }}>
+                                            <Typography variant="body2" fontWeight={650}>
+                                                {event.event_type === "service_status_changed" ? `${event.service} status changed` : `${event.category.replaceAll("_", " ")} error`}
+                                            </Typography>
+                                            <Typography variant="caption" color="text.secondary" display="block" sx={{ overflowWrap: "anywhere" }}>
+                                                {[
+                                                    event.exception_type,
+                                                    event.logger,
+                                                    event.status ? `${event.previous_status || "initial"} → ${event.status}` : "",
+                                                    event.trace_id ? `Trace ${event.trace_id}` : ""
+                                                ].filter(Boolean).join(" · ") || "Metadata only"}
+                                            </Typography>
+                                        </Box>
+                                        <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: "nowrap" }}>
+                                            {new Date(event.created_at).toLocaleString()}
+                                        </Typography>
+                                    </Stack>
+                                ))}
+                                {!events.length && <Alert severity="info">No system events matched the selected filters.</Alert>}
+                            </Stack>}
+                        </CardContent>
+                    </Card>
                 </>
             )}
+            <Dialog open={retentionConfirmOpen} onClose={() => !retentionSaving && setRetentionConfirmOpen(false)} maxWidth="sm" fullWidth>
+                <DialogTitle>Change system event retention?</DialogTitle>
+                <DialogContent>
+                    <Alert severity={retentionDraft < retentionDays ? "warning" : "info"}>
+                        Existing and new system event metadata will expire {retentionDraft} days after it was created.
+                        {retentionDraft < retentionDays ? " Older events may be deleted shortly after this change and cannot be recovered." : ""}
+                    </Alert>
+                </DialogContent>
+                <DialogActions>
+                    <Button disabled={retentionSaving} onClick={() => setRetentionConfirmOpen(false)}>Cancel</Button>
+                    <Button variant="contained" disabled={retentionSaving} onClick={() => void saveRetention()}>
+                        {retentionSaving ? "Saving…" : "Confirm change"}
+                    </Button>
+                </DialogActions>
+            </Dialog>
         </Stack>
+    );
+}
+
+function OperationValue({ label, value, detail }: { label: string; value: string | number; detail?: string }) {
+    return (
+        <Box>
+            <Typography variant="caption" color="text.secondary">{label}</Typography>
+            <Typography variant="body2" fontWeight={650}>{value}</Typography>
+            {detail && <Typography variant="caption" color="text.secondary">{detail}</Typography>}
+        </Box>
     );
 }
 

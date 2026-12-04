@@ -18,6 +18,7 @@ from core.observability import (
     mark_span_success,
     tool_execution_span,
 )
+from core.run_diagnostics import run_error_details
 
 ToolHandler = Callable[[dict[str, Any], "ToolRuntimeContext"], Awaitable[Any]]
 
@@ -412,8 +413,7 @@ class ToolRegistry:
                     tool_name=spec.name,
                     source=spec.source,
                     details={
-                        "error_type": type(error).__name__,
-                        "error": str(error)[:2000],
+                        **run_error_details(error),
                         "argument_keys": sorted(arguments),
                         "argument_size": argument_size,
                         "duration_ms": round((time.perf_counter() - started) * 1000, 2),

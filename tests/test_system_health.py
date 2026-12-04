@@ -219,6 +219,7 @@ async def test_system_health_route_requires_system_admin(client, monkeypatch):
         return {"status": "healthy", "checked_at": "2026-09-08T00:00:00+00:00", "services": [], "integrations": {}, "jobs": {}}
 
     monkeypatch.setattr(backend_app, "build_system_health_snapshot", snapshot)
+    monkeypatch.setattr(backend_app, "record_health_snapshot", lambda _snapshot: None)
     response = await client.get("/admin/system-health")
 
     assert response.status_code == 200

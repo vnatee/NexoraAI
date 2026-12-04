@@ -328,7 +328,20 @@ from mongo_table_connecters.mcp_servers import (
     complete_mcp_server_cleanup,
     update_mcp_server,
 )
-from mongo_table_connecters.agent_audit import list_agent_audit_events
+from mongo_table_connecters.agent_audit import (
+    agent_audit_retention_days,
+    ensure_agent_audit_indexes,
+    list_agent_audit_events,
+    list_agent_runs,
+    save_agent_audit_retention_days,
+)
+from mongo_table_connecters.system_events import (
+    ensure_system_event_indexes,
+    list_system_events,
+    record_health_snapshot,
+    save_system_event_retention_days,
+    system_event_retention_days,
+)
 from agent_runtime.observability import AuditTrail
 from mongo_table_connecters.data_group import (
     EXPOSURE_EXTERNAL,
@@ -718,6 +731,7 @@ from core.integration_controller import (
     IntegrationControllerError,
 )
 from core.observability import configure_application_observability
+from core.system_event_logging import configure_system_event_logging
 from core.system_health import (
     build_readiness_snapshot,
     build_system_health_snapshot,
@@ -738,6 +752,7 @@ from core.guardrails import (
     merge_guardrail_policies,
     sanitize_untrusted_context,
 )
+from core.run_diagnostics import run_error_details
 from core.sessionhelper import create_session_id, ensure_conversation_id
 from core.evidence_matrix_export import (
     EvidenceMatrixExportError,
@@ -2695,8 +2710,12 @@ async def _execute_ask_request(
         team_id=request_json.get("team_id"),
         auth_claims=context["auth_claims"],
         execution_context="ask",
+        run_id=str(context.get("usage_request_id") or ""),
     )
+    context["_run_audit"] = guardrail_audit
+    await guardrail_audit.emit("chat_run_started")
     _apply_agent_llm_profile(context, agent_id)
+    await _emit_run_configuration(guardrail_audit, context, agent_id)
     await _enforce_llm_quota(
         context.get("auth_claims") or auth_claims, context, request_json, workload="ask"
     )
@@ -2715,8 +2734,12 @@ async def _execute_ask_request(
         approach = cast(Approach, current_app.config[CONFIG_ASK_VISION_APPROACH])
     else:
         approach = cast(Approach, current_app.config[CONFIG_ASK_APPROACH])
-    result = await approach.run(
-        request_json["messages"], context=context, session_state=request_json.get("session_state")
+    result = await _run_knowledge_pipeline(
+        approach,
+        request_json["messages"],
+        context=context,
+        session_state=request_json.get("session_state"),
+        audit=guardrail_audit,
     )
     result = await _apply_guardrails_to_response(result, guardrail_policy, guardrail_audit)
     await _persist_user_usage(
@@ -2726,6 +2749,7 @@ async def _execute_ask_request(
         _usage_metadata(context, agent_id, "ask"),
         context,
     )
+    await guardrail_audit.emit("chat_run_completed")
     return result
 
 
@@ -2739,6 +2763,13 @@ async def ask(auth_claims: dict[str, Any]):
     try:
         return jsonify(await _execute_ask_request(request_json, auth_claims, context))
     except Exception as error:
+        run_audit = context.get("_run_audit")
+        if isinstance(run_audit, AuditTrail):
+            await run_audit.emit(
+                "chat_run_failed",
+                status="error",
+                details=run_error_details(error),
+            )
         await _finish_usage_reservation(context, state="released")
         return error_response(error, "/ask")
 
@@ -3075,6 +3106,34 @@ def _guardrail_runtime_context(
     }
 
 
+def _run_configuration_details(
+    context: dict[str, Any], agent_id: str | None
+) -> dict[str, str]:
+    overrides = (
+        context.get("overrides")
+        if isinstance(context.get("overrides"), dict)
+        else {}
+    )
+    agent = get_agent_by_id(agent_id) if agent_id else None
+    return {
+        "agent_mode": _effective_agent_mode((agent or {}).get("config")),
+        "route_type": str(overrides.get("_llm_route_type") or "unknown")[:50],
+        "provider": str(overrides.get("_llm_vendor") or "unknown")[:100],
+        "model": str(overrides.get("_llm_model") or "unknown")[:200],
+        "profile_id": str(overrides.get("_llm_profile_id") or "")[:100],
+    }
+
+
+async def _emit_run_configuration(
+    audit: AuditTrail, context: dict[str, Any], agent_id: str | None
+) -> None:
+    await audit.emit(
+        "run_configuration",
+        source="runtime",
+        details=_run_configuration_details(context, agent_id),
+    )
+
+
 async def _enforce_input_guardrails(
     *,
     messages: object,
@@ -3268,6 +3327,76 @@ async def _guardrail_response_stream(
         yield {"delta": {"role": "assistant", "content": safe_content}}
 
 
+def _knowledge_result_count(event: dict[str, Any]) -> int:
+    context = event.get("context")
+    data_points = (
+        context.get("data_points")
+        if isinstance(context, dict)
+        else getattr(context, "data_points", None)
+    )
+    text = (
+        data_points.get("text")
+        if isinstance(data_points, dict)
+        else getattr(data_points, "text", None)
+    )
+    return len(text or [])
+
+
+async def _audit_knowledge_stream(
+    result: AsyncGenerator[dict, None], audit: AuditTrail
+) -> AsyncGenerator[dict, None]:
+    retrieval_started = time.perf_counter()
+    model_started: float | None = None
+    async for event in result:
+        if model_started is None:
+            await audit.emit(
+                "knowledge_retrieval",
+                source="rag",
+                details={
+                    "result_count": _knowledge_result_count(event),
+                    "duration_ms": round(
+                        (time.perf_counter() - retrieval_started) * 1000, 2
+                    ),
+                },
+            )
+            model_started = time.perf_counter()
+        yield event
+    if model_started is not None:
+        await audit.emit(
+            "model_iteration",
+            details={
+                "iteration": 1,
+                "duration_ms": round(
+                    (time.perf_counter() - model_started) * 1000, 2
+                ),
+            },
+        )
+
+
+async def _run_knowledge_pipeline(
+    approach: Approach,
+    messages: list[dict[str, Any]],
+    *,
+    context: dict[str, Any],
+    session_state: Any,
+    audit: AuditTrail,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    result = await approach.run(
+        messages, context=context, session_state=session_state
+    )
+    await audit.emit(
+        "knowledge_pipeline",
+        source="rag",
+        details={
+            "result_count": _knowledge_result_count(result),
+            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+            "timing_scope": "retrieval_and_model_combined",
+        },
+    )
+    return result
+
+
 async def _run_langgraph_as_chat_stream(
     *,
     approach: Approach,
@@ -3278,6 +3407,8 @@ async def _run_langgraph_as_chat_stream(
     team_id: str | None,
     system_prompt: str,
     session_state: Any,
+    execution_context: str = "chat",
+    audit_trail: AuditTrail | None = None,
 ) -> AsyncGenerator[dict, None]:
     runtime = await create_agent_runtime(
         agent_id=agent_id,
@@ -3288,8 +3419,9 @@ async def _run_langgraph_as_chat_stream(
         system_prompt=system_prompt,
         runtime_metadata={
             "run_id": str(context.get("usage_request_id") or ""),
-            "execution_context": "chat",
+            "execution_context": execution_context,
         },
+        audit_trail=audit_trail,
     )
     result = await runtime.run(messages)
     current_app.logger.info(
@@ -3380,6 +3512,7 @@ async def _execute_chat_request(
         run_id=str(context.get("usage_request_id") or ""),
     )
     _apply_agent_llm_profile(context, agent_id)
+    await _emit_run_configuration(guardrail_audit, context, agent_id)
     await _enforce_llm_quota(
         context.get("auth_claims") or auth_claims, context, request_json, workload="chat"
     )
@@ -3405,10 +3538,12 @@ async def _execute_chat_request(
             or current_app.config[CONFIG_CHAT_HISTORY_DATABASE_ENABLED],
             current_app.config[CONFIG_CHAT_HISTORY_BROWSER_ENABLED],
         )
-    result = await approach.run(
+    result = await _run_knowledge_pipeline(
+        approach,
         request_json["messages"],
         context=context,
         session_state=session_state,
+        audit=guardrail_audit,
     )
     guarded_result = await _apply_guardrails_to_response(result, guardrail_policy, guardrail_audit)
     await _persist_user_usage(
@@ -3478,7 +3613,7 @@ async def chat(auth_claims: dict[str, Any]):
         await run_audit.emit(
             "chat_run_failed",
             status="error",
-            details={"error_type": type(error).__name__},
+            details=run_error_details(error),
         )
         await _finish_usage_reservation(context, state="released")
         return error_response(error, "/chat")
@@ -3803,36 +3938,72 @@ async def _execute_agent_invocation(
         agent_id=agent_id,
         team_id=team_id,
         auth_claims=auth_claims,
+        execution_context=(
+            "external_agent_api"
+            if access_type == ACCESS_TYPE_EXTERNAL
+            else "agent_api"
+        ),
+        run_id=str(context.get("usage_request_id") or ""),
     )
-    _apply_agent_llm_profile(context, agent_id)
-    await _enforce_llm_quota(
-        auth_claims, context, request_json, workload="agent_api"
-    )
-    await _prepare_guardrail_context(context, guardrail_policy, guardrail_audit)
-    approach = cast(Approach, current_app.config[CONFIG_CHAT_APPROACH])
-    session_state = create_session_id(False, False)
-    stream = _run_langgraph_as_chat_stream(
-        approach=approach,
-        messages=request_json["messages"],
-        context=context,
-        auth_claims=auth_claims,
-        agent_id=agent_id,
-        team_id=team_id,
-        system_prompt=_agent_invocation_prompt(agent or {}),
-        session_state=session_state,
-    )
+    try:
+        _apply_agent_llm_profile(context, agent_id)
+        await _enforce_llm_quota(
+            auth_claims, context, request_json, workload="agent_api"
+        )
+        await _prepare_guardrail_context(context, guardrail_policy, guardrail_audit)
+        approach = cast(Approach, current_app.config[CONFIG_CHAT_APPROACH])
+        session_state = create_session_id(False, False)
+        stream = _run_langgraph_as_chat_stream(
+            approach=approach,
+            messages=request_json["messages"],
+            context=context,
+            auth_claims=auth_claims,
+            agent_id=agent_id,
+            team_id=team_id,
+            system_prompt=_agent_invocation_prompt(agent or {}),
+            session_state=session_state,
+            execution_context=(
+                "external_agent_api"
+                if access_type == ACCESS_TYPE_EXTERNAL
+                else "agent_api"
+            ),
+            audit_trail=guardrail_audit,
+        )
+    except Exception as error:
+        await guardrail_audit.emit(
+            "agent_run_failed",
+            status="error",
+            details=run_error_details(error),
+        )
+        raise
     guarded_stream = _guardrail_response_stream(
         stream, guardrail_policy, guardrail_audit
     )
     content_parts: list[str] = []
     response_context: dict[str, Any] = {}
-    async for event in guarded_stream:
-        content = _stream_event_content(event)
-        if content:
-            content_parts.append(content)
-        event_context = event.get("context")
-        if isinstance(event_context, dict):
-            response_context.update(event_context)
+    try:
+        async for event in guarded_stream:
+            content = _stream_event_content(event)
+            if content:
+                content_parts.append(content)
+            event_context = event.get("context")
+            if isinstance(event_context, dict):
+                response_context.update(event_context)
+    except Exception as error:
+        terminal_events = {
+            "agent_run_failed",
+            "agent_run_cancelled",
+        }
+        if not any(
+            event.get("event_type") in terminal_events
+            for event in guardrail_audit.events
+        ):
+            await guardrail_audit.emit(
+                "agent_run_failed",
+                status="error",
+                details=run_error_details(error),
+            )
+        raise
 
     result = {
         "message": {"role": "assistant", "content": "".join(content_parts)},
@@ -4383,6 +4554,7 @@ async def chat_stream(auth_claims: dict[str, Any]):
         context["auth_claims"] = auth_claims
     try:
         _apply_agent_llm_profile(context, agent_id)
+        await _emit_run_configuration(run_audit, context, agent_id)
         await _enforce_llm_quota(
             context.get("auth_claims") or auth_claims, context, request_json, workload="chat"
         )
@@ -4424,6 +4596,7 @@ async def chat_stream(auth_claims: dict[str, Any]):
                 team_id=team_id,
                 system_prompt=runtime_system_prompt,
                 session_state=session_state,
+                audit_trail=run_audit,
             )
         else:
             result = await approach.run_stream(
@@ -4431,6 +4604,7 @@ async def chat_stream(auth_claims: dict[str, Any]):
                 context=context,
                 session_state=session_state,
             )
+            result = _audit_knowledge_stream(result, run_audit)
 
         result = _guardrail_response_stream(result, guardrail_policy, guardrail_audit)
 
@@ -4464,7 +4638,7 @@ async def chat_stream(auth_claims: dict[str, Any]):
                 await run_audit.emit(
                     "chat_run_failed",
                     status="error",
-                    details={"error_type": type(error).__name__},
+                    details=run_error_details(error),
                 )
                 await _finish_usage_reservation(context, state="released")
                 raise
@@ -4500,7 +4674,7 @@ async def chat_stream(auth_claims: dict[str, Any]):
         await run_audit.emit(
             "chat_run_failed",
             status="error",
-            details={"error_type": type(error).__name__},
+            details=run_error_details(error),
         )
         _unregister_active_chat_run(run_id, setup_task)
         await _finish_usage_reservation(context, state="released")
@@ -7316,6 +7490,44 @@ async def admin_agent_audit_events(auth_claims: dict[str, Any]):
     return jsonify({"events": events})
 
 
+@bp.get("/admin/agent-runs")
+@authenticated
+async def admin_agent_runs(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    try:
+        runs = list_agent_runs(
+            run_id=request.args.get("run_id"),
+            parent_run_id=request.args.get("parent_run_id"),
+            agent_id=request.args.get("agent_id"),
+            actor_id=request.args.get("actor_id"),
+            team_id=request.args.get("team_id"),
+            execution_context=request.args.get("execution_context"),
+            status=request.args.get("status"),
+            hours=int(request.args.get("hours") or 24),
+            limit=int(request.args.get("limit") or 200),
+        )
+    except ValueError:
+        return jsonify({"error": "hours and limit must be integers"}), 400
+    return jsonify(
+        {"runs": runs, "retention_days": agent_audit_retention_days()}
+    )
+
+
+@bp.put("/admin/agent-audit-retention")
+@authenticated
+async def admin_update_agent_audit_retention(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    try:
+        body = await request.get_json()
+        days = await asyncio.to_thread(
+            save_agent_audit_retention_days,
+            (body or {}).get("retention_days"),
+        )
+        return jsonify({"retention_days": days})
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+
+
 @bp.get("/health/live")
 async def health_live():
     """Process liveness only; no dependency or configuration detail is exposed."""
@@ -7343,7 +7555,65 @@ async def admin_system_health(auth_claims: dict[str, Any]):
     snapshot = await build_system_health_snapshot(
         get_database(), current_app.config, os.environ
     )
+    try:
+        await asyncio.to_thread(record_health_snapshot, snapshot)
+    except Exception:
+        current_app.logger.warning(
+            "System health snapshot could not update operational history",
+            exc_info=True,
+        )
     return jsonify(snapshot)
+
+
+@bp.get("/admin/system-events")
+@authenticated
+async def admin_system_events(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    try:
+        events = await asyncio.to_thread(
+            list_system_events,
+            severity=request.args.get("severity"),
+            event_type=request.args.get("event_type"),
+            service=request.args.get("service"),
+            hours=int(request.args.get("hours") or 24),
+            limit=int(request.args.get("limit") or 200),
+        )
+    except ValueError:
+        return jsonify({"error": "hours and limit must be integers"}), 400
+    retention_days = await asyncio.to_thread(system_event_retention_days)
+    return jsonify({"events": events, "retention_days": retention_days})
+
+
+@bp.put("/admin/system-event-retention")
+@authenticated
+async def admin_update_system_event_retention(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    try:
+        body = await request.get_json()
+        days = await asyncio.to_thread(
+            save_system_event_retention_days,
+            (body or {}).get("retention_days"),
+        )
+        return jsonify({"retention_days": days})
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+
+
+async def _run_system_health_monitor() -> None:
+    while True:
+        try:
+            snapshot = await build_system_health_snapshot(
+                get_database(), current_app.config, os.environ
+            )
+            await asyncio.to_thread(record_health_snapshot, snapshot)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            current_app.logger.warning(
+                "System health background monitor could not complete a check",
+                exc_info=True,
+            )
+        await asyncio.sleep(60)
 
 
 def _license_verification_keys():
@@ -13939,8 +14209,13 @@ async def run_agent_playground(
             await legacy_audit.emit(
                 "agent_run_started", details={"message_count": len(messages)}
             )
-            response_payload = await approach.run(
-                messages, context=context, session_state=None
+            await _emit_run_configuration(legacy_audit, context, agent_id)
+            response_payload = await _run_knowledge_pipeline(
+                approach,
+                messages,
+                context=context,
+                session_state=None,
+                audit=legacy_audit,
             )
             trace_steps.extend(
                 [
@@ -16383,6 +16658,9 @@ async def setup_clients():
         ensure_usage_quota_indexes()
         ensure_usage_pricing_indexes()
         ensure_usage_event_indexes()
+        ensure_agent_audit_indexes()
+        ensure_system_event_indexes()
+        configure_system_event_logging(current_app.config["observability_settings"])
         ensure_license_indexes()
         ensure_named_seat_indexes()
         try:
@@ -16933,6 +17211,11 @@ async def setup_clients():
         current_app.logger.info("Skipping application data bootstrap")
         return
 
+    system_health_monitor_task = asyncio.create_task(_run_system_health_monitor())
+    BACKGROUND_TASKS.add(system_health_monitor_task)
+    system_health_monitor_task.add_done_callback(BACKGROUND_TASKS.discard)
+    current_app.config["SYSTEM_HEALTH_MONITOR_TASK"] = system_health_monitor_task
+
     try:
         usage_automation_interval = float(
             os.getenv("USAGE_AUTOMATION_INTERVAL_SECONDS", "60")
@@ -17074,6 +17357,12 @@ Don’t combine sources, list each source separately, for example [info1.txt][in
 
 @bp.after_app_serving
 async def close_clients():
+    if health_monitor_task := current_app.config.get("SYSTEM_HEALTH_MONITOR_TASK"):
+        health_monitor_task.cancel()
+        try:
+            await health_monitor_task
+        except asyncio.CancelledError:
+            pass
     for reindex_task in tuple(EMBEDDING_REINDEX_TASKS):
         reindex_task.cancel()
     if EMBEDDING_REINDEX_TASKS:

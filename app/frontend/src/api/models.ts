@@ -338,6 +338,11 @@ export type AIGatewayConformanceCheck = {
     http_status?: number | null;
     correlation_ids?: Record<string, string>;
     error_type?: string | null;
+    error_category?: string | null;
+    agent_mode?: string | null;
+    route_type?: string | null;
+    provider?: string | null;
+    model?: string | null;
 };
 
 export type AIGatewayConformanceReport = {
@@ -749,6 +754,16 @@ export interface SystemHealthService {
 export interface SystemHealthSnapshot {
     status: "healthy" | "degraded";
     checked_at: string;
+    deployment: {
+        service_name: string;
+        environment: string;
+        version?: string | null;
+        instance?: string | null;
+        process_started_at: string;
+        uptime_seconds: number;
+        restart_count?: number | null;
+        restart_count_note: string;
+    };
     services: SystemHealthService[];
     resources: {
         scope: "runtime_environment";
@@ -772,6 +787,28 @@ export interface SystemHealthSnapshot {
         attachments: { queued: number; processing: number; failed: number; worker_status: SystemHealthStatus; cleanup_status: SystemHealthStatus };
         agent_invocations: { queued: number; processing: number; failed: number; worker_status: SystemHealthStatus };
     };
+}
+
+export interface SystemOperationEvent {
+    _id: string;
+    event_type: "application_error" | "service_status_changed";
+    severity: "INFO" | "WARNING" | "ERROR" | "CRITICAL";
+    category: string;
+    service: string;
+    environment?: string;
+    version?: string;
+    logger?: string;
+    exception_type?: string;
+    status?: string;
+    previous_status?: string;
+    trace_id?: string;
+    span_id?: string;
+    created_at: string;
+}
+
+export interface SystemOperationEventsResponse {
+    events: SystemOperationEvent[];
+    retention_days: number;
 }
 
 export type LicenseStatus = "unlicensed" | "active" | "grace" | "expired" | "revoked" | "invalid";
@@ -853,6 +890,55 @@ export interface AgentAuditEvent {
     source?: string;
     details: Record<string, unknown>;
     created_at: string;
+}
+
+export type AgentRunStatus = "completed" | "failed" | "cancelled" | "blocked" | "incomplete";
+
+export interface AgentRunUsage {
+    total_tokens: number;
+    model_call_count: number;
+    reported_call_count: number;
+    priced_call_count: number;
+    estimated_cost_usd?: number | null;
+}
+
+export interface AgentRun {
+    run_id: string;
+    parent_run_id?: string | null;
+    agent_id: string;
+    agent_name: string;
+    team_id?: string | null;
+    team_name?: string | null;
+    actor_id: string;
+    actor_name: string;
+    actor_email?: string | null;
+    execution_context: string;
+    status: AgentRunStatus;
+    started_at?: string | null;
+    ended_at?: string | null;
+    last_event_at?: string | null;
+    duration_ms?: number | null;
+    event_count: number;
+    model_iterations: number;
+    knowledge_steps: number;
+    tool_calls: number;
+    failed_tool_calls: number;
+    child_run_count: number;
+    last_event_type: string;
+    error_type?: string | null;
+    error_category?: string | null;
+    agent_mode?: string | null;
+    route_type?: string | null;
+    provider?: string | null;
+    model?: string | null;
+    trace_id?: string | null;
+    span_id?: string | null;
+    usage?: AgentRunUsage | null;
+}
+
+export interface AgentRunsResponse {
+    runs: AgentRun[];
+    retention_days: number;
 }
 
 export type SimpleAPIResponse = {

@@ -82,6 +82,7 @@ async def create_agent_runtime(
     allowed_risk_levels: frozenset[str] | None = None,
     allowed_write_source_prefixes: frozenset[str] | None = None,
     max_approved_write_calls: int | None = 0,
+    audit_trail: AuditTrail | None = None,
 ) -> AgentRuntime:
     agent = agent_document if agent_document is not None else get_agent_by_id(agent_id) or {}
     if str(agent.get("_id") or agent_id) != str(agent_id):
@@ -94,7 +95,7 @@ async def create_agent_runtime(
     knowledge_search_mode = str(tool_settings.get("knowledge_search") or "auto").lower()
     runtime_metadata = dict(runtime_metadata or {})
     run_id = str(runtime_metadata.get("run_id") or uuid.uuid4())
-    audit = AuditTrail(
+    audit = audit_trail or AuditTrail(
         agent_id=agent_id,
         team_id=team_id,
         auth_claims=auth_claims,
@@ -102,6 +103,20 @@ async def create_agent_runtime(
         parent_run_id=runtime_metadata.get("parent_run_id"),
         execution_context=str(runtime_metadata.get("execution_context") or "runtime"),
     )
+    if not any(event.get("event_type") == "run_configuration" for event in audit.events):
+        await audit.emit(
+            "run_configuration",
+            source="runtime",
+            details={
+                "agent_mode": effective_agent_mode(
+                    (agent.get("config") or {}), os.getenv("AGENT_MODE_POLICY", "per_agent")
+                ),
+                "route_type": str(overrides.get("_llm_route_type") or "unknown")[:50],
+                "provider": str(overrides.get("_llm_vendor") or "unknown")[:100],
+                "model": str(overrides.get("_llm_model") or "unknown")[:200],
+                "profile_id": str(overrides.get("_llm_profile_id") or "")[:100],
+            },
+        )
     registry = ToolRegistry(
         ToolRuntimeContext(
             agent_id=agent_id,

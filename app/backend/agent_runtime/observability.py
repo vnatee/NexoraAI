@@ -29,7 +29,8 @@ class AuditTrail:
         self.parent_run_id = parent_run_id
         self.execution_context = str(execution_context or "runtime")[:50]
         self.actor_id = str(
-            auth_claims.get("oid")
+            auth_claims.get("application_user_id")
+            or auth_claims.get("oid")
             or auth_claims.get("sub")
             or auth_claims.get("preferred_username")
             or "unknown"

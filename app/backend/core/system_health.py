@@ -20,6 +20,7 @@ INTEGRATION_COLLECTIONS = {
     "mcp": "mcp_servers",
     "web_search": "web_search_connections",
 }
+PROCESS_STARTED_AT = datetime.now(timezone.utc)
 
 
 def _service(
@@ -428,6 +429,16 @@ async def build_system_health_snapshot(
     return {
         "status": status,
         "checked_at": datetime.now(timezone.utc).isoformat(),
+        "deployment": {
+            "service_name": str(settings.get("OBSERVABILITY_SERVICE_NAME", "nexoraai") or "nexoraai"),
+            "environment": str(settings.get("OBSERVABILITY_ENVIRONMENT", "local") or "local"),
+            "version": str(settings.get("OBSERVABILITY_SERVICE_VERSION", "")).strip() or None,
+            "instance": str(settings.get("WEBSITE_INSTANCE_ID") or settings.get("HOSTNAME") or "").strip() or None,
+            "process_started_at": PROCESS_STARTED_AT.isoformat(),
+            "uptime_seconds": max(0, int((datetime.now(timezone.utc) - PROCESS_STARTED_AT).total_seconds())),
+            "restart_count": None,
+            "restart_count_note": "Requires an infrastructure log or metrics collector",
+        },
         "services": services,
         "resources": resources,
         "integrations": integrations,

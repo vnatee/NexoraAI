@@ -41,9 +41,12 @@ import {
     MCPServerPayload,
     IntegrationConnectionSummary,
     SystemHealthSnapshot,
+    SystemOperationEventsResponse,
     LicenseStatusResponse,
     NamedUserSeatsResponse,
     AgentAuditEvent,
+    AgentRun,
+    AgentRunsResponse,
     AgentCatalogItem,
     AgentCatalogUpgradePlan,
     Agent,
@@ -3177,6 +3180,28 @@ export async function getSystemHealthApi(idToken: string): Promise<SystemHealthS
     return readJsonResponse<SystemHealthSnapshot>(response, "Unable to load system health");
 }
 
+export async function listSystemOperationEventsApi(
+    filters: { severity?: string; event_type?: string; service?: string; hours?: number; limit?: number },
+    idToken: string
+): Promise<SystemOperationEventsResponse> {
+    const query = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => {
+        if (value !== undefined && value !== "") query.set(key, String(value));
+    });
+    const response = await fetch(`/admin/system-events?${query}`, { headers: await getHeaders(idToken) });
+    return readJsonResponse<SystemOperationEventsResponse>(response, "Unable to load system events");
+}
+
+export async function updateSystemEventRetentionApi(retentionDays: number, idToken: string): Promise<number> {
+    const response = await fetch("/admin/system-event-retention", {
+        method: "PUT",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ retention_days: retentionDays })
+    });
+    const data = await readJsonResponse<{ retention_days: number }>(response, "Unable to update system event retention");
+    return Number(data.retention_days);
+}
+
 export async function getLicenseStatusApi(idToken: string): Promise<LicenseStatusResponse> {
     const response = await fetch("/admin/license", { headers: await getHeaders(idToken) });
     return readLicenseResponse(response, "Unable to load license status");
@@ -3289,6 +3314,45 @@ export async function listAgentAuditEventsApi(
     const response = await fetch(`/admin/agent-audit-events?${query}`, { headers: await getHeaders(idToken) });
     const data = await parseMCPResponse(response);
     return data.events ?? [];
+}
+
+export async function listAgentRunsApi(
+    filters: {
+        run_id?: string;
+        parent_run_id?: string;
+        agent_id?: string;
+        actor_id?: string;
+        team_id?: string;
+        execution_context?: string;
+        status?: string;
+        hours?: number;
+        limit?: number;
+    },
+    idToken: string
+): Promise<AgentRunsResponse> {
+    const query = new URLSearchParams();
+    Object.entries(filters).forEach(([key, value]) => {
+        if (value !== undefined && value !== "") query.set(key, String(value));
+    });
+    const response = await fetch(`/admin/agent-runs?${query}`, { headers: await getHeaders(idToken) });
+    const data = await parseMCPResponse(response);
+    return {
+        runs: data.runs ?? [],
+        retention_days: Number(data.retention_days ?? 90)
+    };
+}
+
+export async function updateAgentAuditRetentionApi(
+    retentionDays: number,
+    idToken: string
+): Promise<number> {
+    const response = await fetch("/admin/agent-audit-retention", {
+        method: "PUT",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ retention_days: retentionDays })
+    });
+    const data = await parseMCPResponse(response);
+    return Number(data.retention_days);
 }
 
 export async function update_database_binding(payload: any, idToken: string): Promise<any> {

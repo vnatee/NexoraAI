@@ -24,6 +24,7 @@ from core.observability import (
     mark_span_success,
     model_completion_span,
 )
+from core.run_diagnostics import run_error_details
 
 
 class AgentState(TypedDict):
@@ -477,8 +478,7 @@ class AgentRuntime:
                     "agent_run_failed",
                     status="error",
                     details={
-                        "error_type": type(error).__name__,
-                        "error": str(error)[:2000],
+                        **run_error_details(error),
                         "duration_ms": round((time.perf_counter() - started) * 1000, 2),
                     },
                 )

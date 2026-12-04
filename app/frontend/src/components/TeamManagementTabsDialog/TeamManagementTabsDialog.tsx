@@ -296,7 +296,7 @@ export function TeamManagementTabsDialog({ open, onClose, is_sys_admin, selectTe
         },
         {
             id: "system-health",
-            label: "System health",
+            label: "System operations",
             permission: [],
             group: "system",
             scope: "system",
@@ -363,7 +363,7 @@ export function TeamManagementTabsDialog({ open, onClose, is_sys_admin, selectTe
         },
         {
             id: "agent-audit",
-            label: "Agent audit",
+            label: "Agent runs",
             permission: ["Manage users", "Manage teams"],
             group: managedTeam ? "system" : "governance",
             scope: "system",
