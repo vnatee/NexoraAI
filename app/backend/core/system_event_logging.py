@@ -23,6 +23,12 @@ def _error_category(record: logging.LogRecord) -> str:
     )
     if "opentelemetry" in logger_name:
         return "observability_export"
+    if "auth" in logger_name or "auth" in exception_name:
+        return "authentication"
+    if "accesscontrol" in exception_name or "permission" in exception_name:
+        return "authorization"
+    if "validation" in exception_name or "badrequest" in exception_name:
+        return "validation"
     if "mongo" in logger_name or "pymongo" in logger_name:
         return "database"
     if "openai" in logger_name or "api" in exception_name:

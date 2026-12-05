@@ -70,6 +70,40 @@ def test_metadata_error_handler_queues_only_safe_fields(monkeypatch):
     assert "credential" not in str(queued[0])
 
 
+def test_metadata_error_handler_classifies_expected_authentication_failures(monkeypatch):
+    queued = []
+    monkeypatch.setattr(
+        "core.system_event_logging._event_queue.put_nowait", queued.append
+    )
+    settings = ObservabilitySettings(
+        provider="none",
+        service_name="nexoraai",
+        environment="test",
+        service_version="2.3.0",
+        json_logs=False,
+    )
+    handler = MetadataErrorHandler(settings)
+
+    class AuthError(Exception):
+        pass
+
+    try:
+        raise AuthError("Authorization header is expected")
+    except AuthError:
+        record = logging.LogRecord(
+            name="root",
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg="Authentication failed",
+            args=(),
+            exc_info=__import__("sys").exc_info(),
+        )
+    handler.emit(record)
+
+    assert queued[0]["category"] == "authentication"
+
+
 def test_health_snapshot_records_only_changes_and_initial_failures(monkeypatch):
     stored = {}
     inserted = []

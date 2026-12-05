@@ -811,6 +811,47 @@ export interface SystemOperationEventsResponse {
     retention_days: number;
 }
 
+export interface OperationalAlertPolicy {
+    _id: string;
+    enabled: boolean;
+    mail_connection_id: string;
+    recipient_user_ids: string[];
+    categories: {
+        service_health: boolean;
+        application_errors: boolean;
+        resource_pressure: boolean;
+        background_jobs: boolean;
+    };
+    application_error_threshold: number;
+    window_minutes: 5 | 15 | 30;
+    cooldown_minutes: 15 | 30 | 60 | 180 | 360 | 720 | 1440;
+    updated_at?: string;
+}
+
+export interface OperationalAlertDelivery {
+    _id: string;
+    notification_kind: "active" | "recovery" | "test";
+    status: "pending" | "sent" | "failed";
+    alerts: Array<{
+        alert_key: string;
+        category: string;
+        severity: string;
+        label: string;
+        value: string;
+    }>;
+    recipient_count?: number;
+    error_code?: string;
+    created_at: string;
+    completed_at?: string;
+}
+
+export interface OperationalAlertsResponse {
+    policy: OperationalAlertPolicy;
+    recipients: Array<{ _id: string; name: string; email: string }>;
+    mail_profiles: Array<{ _id: string; name: string; email_address: string; provider: string }>;
+    history: OperationalAlertDelivery[];
+}
+
 export type LicenseStatus = "unlicensed" | "active" | "grace" | "expired" | "revoked" | "invalid";
 
 export interface LicenseStatusResponse {

@@ -100,7 +100,10 @@ async def test_mail_profile_in_use_by_report_policy_cannot_be_deleted(
     monkeypatch.setattr(
         app_module,
         "get_database",
-        lambda: {"usage_automation_policies": CountCollection(1)},
+        lambda: {
+            "usage_automation_policies": CountCollection(1),
+            "operational_alert_policies": CountCollection(0),
+        },
     )
 
     response = await client.post(
@@ -109,3 +112,47 @@ async def test_mail_profile_in_use_by_report_policy_cannot_be_deleted(
 
     assert response.status_code == 409
     assert "Report or alert policy" in (await response.get_json())["error"]
+
+
+@pytest.mark.asyncio
+async def test_mail_profile_in_use_by_operational_alerts_cannot_be_deleted(
+    client, monkeypatch
+):
+    class CountCollection:
+        def __init__(self, count):
+            self.count = count
+
+        def count_documents(self, _query):
+            return self.count
+
+    monkeypatch.setattr(
+        app_module,
+        "get_mail_connection",
+        lambda _profile_id: {
+            "_id": "system-mail",
+            "owner_scope": "system",
+            "team_id": "",
+            "account_mode": "shared",
+        },
+    )
+    monkeypatch.setattr(
+        app_module, "_require_mail_profile_access", lambda _claims, _document: None
+    )
+    monkeypatch.setattr(
+        app_module, "mail_bindings_collection", CountCollection(0)
+    )
+    monkeypatch.setattr(
+        app_module,
+        "get_database",
+        lambda: {
+            "usage_automation_policies": CountCollection(0),
+            "operational_alert_policies": CountCollection(1),
+        },
+    )
+
+    response = await client.post(
+        "/delete_mail_config", json={"config_id": "system-mail"}
+    )
+
+    assert response.status_code == 409
+    assert "Operational alert policy" in (await response.get_json())["error"]

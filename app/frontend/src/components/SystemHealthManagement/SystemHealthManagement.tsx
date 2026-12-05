@@ -5,6 +5,7 @@ import {
     Button,
     Card,
     CardContent,
+    Checkbox,
     Chip,
     CircularProgress,
     Divider,
@@ -12,8 +13,10 @@ import {
     DialogActions,
     DialogContent,
     DialogTitle,
+    FormControlLabel,
     MenuItem,
     Stack,
+    Switch,
     TextField,
     Typography
 } from "@mui/material";
@@ -25,8 +28,22 @@ import MemoryOutlinedIcon from "@mui/icons-material/MemoryOutlined";
 import InfoOutlinedIcon from "@mui/icons-material/InfoOutlined";
 import { useMsal } from "@azure/msal-react";
 
-import { getSystemHealthApi, listSystemOperationEventsApi, updateSystemEventRetentionApi } from "../../api/api";
-import { IntegrationKind, SystemHealthSnapshot, SystemHealthStatus, SystemOperationEvent } from "../../api/models";
+import {
+    getOperationalAlertsApi,
+    getSystemHealthApi,
+    listSystemOperationEventsApi,
+    testOperationalAlertsApi,
+    updateOperationalAlertsApi,
+    updateSystemEventRetentionApi
+} from "../../api/api";
+import {
+    IntegrationKind,
+    OperationalAlertPolicy,
+    OperationalAlertsResponse,
+    SystemHealthSnapshot,
+    SystemHealthStatus,
+    SystemOperationEvent
+} from "../../api/models";
 import { getToken } from "../../authConfig";
 
 const KIND_LABELS: Record<IntegrationKind, string> = {
@@ -72,6 +89,19 @@ const eventColor = (severity: SystemOperationEvent["severity"]) => {
     return "info" as const;
 };
 
+const ALERT_CATEGORY_LABELS: Record<keyof OperationalAlertPolicy["categories"], string> = {
+    service_health: "Service health",
+    application_errors: "Application errors",
+    resource_pressure: "Resource pressure",
+    background_jobs: "Background jobs"
+};
+
+const copyOperationalPolicy = (policy: OperationalAlertPolicy): OperationalAlertPolicy => ({
+    ...policy,
+    recipient_user_ids: [...policy.recipient_user_ids],
+    categories: { ...policy.categories }
+});
+
 function Metric({ label, value, tone = "default" }: { label: string; value: number; tone?: "default" | "warning" | "error" }) {
     return (
         <Card variant="outlined" sx={{ minWidth: 150, borderColor: tone === "error" ? "error.light" : tone === "warning" ? "warning.light" : "divider" }}>
@@ -98,6 +128,11 @@ export function SystemHealthManagement() {
     const [retentionDraft, setRetentionDraft] = useState(30);
     const [retentionSaving, setRetentionSaving] = useState(false);
     const [retentionConfirmOpen, setRetentionConfirmOpen] = useState(false);
+    const [operationalAlerts, setOperationalAlerts] = useState<OperationalAlertsResponse | null>(null);
+    const [alertDraft, setAlertDraft] = useState<OperationalAlertPolicy | null>(null);
+    const [alertDialogOpen, setAlertDialogOpen] = useState(false);
+    const [alertSaving, setAlertSaving] = useState(false);
+    const [alertTesting, setAlertTesting] = useState(false);
 
     const loadEvents = useCallback(async (overrides: { severity?: string; service?: string; hours?: number } = {}) => {
         setEventLoading(true);
@@ -126,8 +161,13 @@ export function SystemHealthManagement() {
         try {
             const token = await getToken(instance);
             if (!token) throw new Error("No authentication token");
-            const health = await getSystemHealthApi(token);
+            const [health, alertSettings] = await Promise.all([
+                getSystemHealthApi(token),
+                getOperationalAlertsApi(token)
+            ]);
             setSnapshot(health);
+            setOperationalAlerts(alertSettings);
+            setAlertDraft(copyOperationalPolicy(alertSettings.policy));
             await loadEvents();
         } catch (value) {
             setError(value instanceof Error ? value.message : "Unable to load system health");
@@ -157,6 +197,44 @@ export function SystemHealthManagement() {
             setError(value instanceof Error ? value.message : "Unable to update system event retention");
         } finally {
             setRetentionSaving(false);
+        }
+    };
+
+    const saveOperationalAlerts = async () => {
+        if (!alertDraft) return;
+        setAlertSaving(true);
+        setError("");
+        setMessage("");
+        try {
+            const token = await getToken(instance);
+            if (!token) throw new Error("No authentication token");
+            const policy = await updateOperationalAlertsApi(alertDraft, token);
+            setOperationalAlerts(current => current ? { ...current, policy } : current);
+            setAlertDraft(copyOperationalPolicy(policy));
+            setAlertDialogOpen(false);
+            setMessage(policy.enabled ? "Operational alerts are enabled." : "Operational alert settings were saved. Alerts are disabled.");
+        } catch (value) {
+            setError(value instanceof Error ? value.message : "Unable to save operational alert settings");
+        } finally {
+            setAlertSaving(false);
+        }
+    };
+
+    const testOperationalAlerts = async () => {
+        setAlertTesting(true);
+        setError("");
+        setMessage("");
+        try {
+            const token = await getToken(instance);
+            if (!token) throw new Error("No authentication token");
+            const recipientCount = await testOperationalAlertsApi(token);
+            setMessage(`Operational alert test sent to ${recipientCount} System Admin${recipientCount === 1 ? "" : "s"}.`);
+            const settings = await getOperationalAlertsApi(token);
+            setOperationalAlerts(settings);
+        } catch (value) {
+            setError(value instanceof Error ? value.message : "Unable to send operational alert test");
+        } finally {
+            setAlertTesting(false);
         }
     };
 
@@ -200,6 +278,60 @@ export function SystemHealthManagement() {
                             </Box>
                         </CardContent>
                     </Card>
+
+                    {operationalAlerts && (
+                        <Card variant="outlined">
+                            <CardContent>
+                                <Stack direction={{ xs: "column", md: "row" }} justifyContent="space-between" alignItems={{ xs: "stretch", md: "center" }} gap={2}>
+                                    <Box sx={{ minWidth: 0 }}>
+                                        <Stack direction="row" spacing={1} alignItems="center" mb={0.5}>
+                                            <Typography fontWeight={700}>Operational alerts</Typography>
+                                            <Chip
+                                                size="small"
+                                                color={operationalAlerts.policy.enabled ? "success" : "default"}
+                                                label={operationalAlerts.policy.enabled ? "Enabled" : "Disabled"}
+                                            />
+                                        </Stack>
+                                        <Typography variant="body2" color="text.secondary">
+                                            Metadata-only email alerts to selected System Admins through a System Mail Profile.
+                                        </Typography>
+                                        <Typography variant="caption" color="text.secondary" display="block" mt={0.75}>
+                                            {operationalAlerts.policy.mail_connection_id
+                                                ? operationalAlerts.mail_profiles.find(item => item._id === operationalAlerts.policy.mail_connection_id)?.name ?? "Unavailable mail profile"
+                                                : "No mail profile selected"}
+                                            {` · ${operationalAlerts.policy.recipient_user_ids.length} recipient${operationalAlerts.policy.recipient_user_ids.length === 1 ? "" : "s"}`}
+                                            {` · ${operationalAlerts.policy.cooldown_minutes} minute cooldown`}
+                                        </Typography>
+                                        {operationalAlerts.history[0] && (
+                                            <Typography variant="caption" color="text.secondary" display="block">
+                                                Last delivery: {operationalAlerts.history[0].status} · {new Date(operationalAlerts.history[0].created_at).toLocaleString()}
+                                            </Typography>
+                                        )}
+                                    </Box>
+                                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ flexShrink: 0 }}>
+                                        <Button
+                                            variant="outlined"
+                                            disabled={alertTesting || !operationalAlerts.policy.mail_connection_id || !operationalAlerts.policy.recipient_user_ids.length}
+                                            onClick={() => void testOperationalAlerts()}
+                                            sx={{ width: { xs: "100%", sm: 148 }, height: 40, whiteSpace: "nowrap" }}
+                                        >
+                                            {alertTesting ? "Sending…" : "Send test"}
+                                        </Button>
+                                        <Button
+                                            variant="contained"
+                                            onClick={() => {
+                                                setAlertDraft(copyOperationalPolicy(operationalAlerts.policy));
+                                                setAlertDialogOpen(true);
+                                            }}
+                                            sx={{ width: { xs: "100%", sm: 148 }, height: 40 }}
+                                        >
+                                            Configure
+                                        </Button>
+                                    </Stack>
+                                </Stack>
+                            </CardContent>
+                        </Card>
+                    )}
 
                     <Card variant="outlined">
                         <CardContent>
@@ -428,6 +560,137 @@ export function SystemHealthManagement() {
                     </Card>
                 </>
             )}
+            <Dialog open={alertDialogOpen} onClose={() => !alertSaving && setAlertDialogOpen(false)} maxWidth="sm" fullWidth>
+                <DialogTitle>Operational alerts</DialogTitle>
+                <DialogContent>
+                    {alertDraft && operationalAlerts && (
+                        <Stack spacing={2} sx={{ pt: 1 }}>
+                            <Alert severity="info">
+                                Alerts contain operational metadata only and can be sent only to active System Admins.
+                            </Alert>
+                            <FormControlLabel
+                                control={
+                                    <Switch
+                                        checked={alertDraft.enabled}
+                                        onChange={event => setAlertDraft(current => current ? { ...current, enabled: event.target.checked } : current)}
+                                    />
+                                }
+                                label="Enable operational alerts"
+                            />
+                            <TextField
+                                select
+                                fullWidth
+                                label="System Mail Profile"
+                                value={alertDraft.mail_connection_id}
+                                InputLabelProps={{ shrink: true }}
+                                SelectProps={{ displayEmpty: true }}
+                                onChange={event => setAlertDraft(current => current ? { ...current, mail_connection_id: event.target.value } : current)}
+                                helperText={!operationalAlerts.mail_profiles.length ? "Create and enable a System Mail Profile first." : "Used only for platform notifications."}
+                            >
+                                <MenuItem value=""><em>Select a System Mail Profile</em></MenuItem>
+                                {operationalAlerts.mail_profiles.map(profile => (
+                                    <MenuItem key={profile._id} value={profile._id}>
+                                        {profile.name}{profile.email_address ? ` · ${profile.email_address}` : ""}
+                                    </MenuItem>
+                                ))}
+                            </TextField>
+                            <TextField
+                                select
+                                fullWidth
+                                label="System Admin recipients"
+                                value={alertDraft.recipient_user_ids}
+                                InputLabelProps={{ shrink: true }}
+                                SelectProps={{
+                                    multiple: true,
+                                    displayEmpty: true,
+                                    renderValue: selected => {
+                                        const ids = Array.isArray(selected) ? selected.map(String) : [];
+                                        if (!ids.length) return "Select System Admins";
+                                        return operationalAlerts.recipients
+                                            .filter(item => ids.includes(item._id))
+                                            .map(item => item.name)
+                                            .join(", ");
+                                    }
+                                }}
+                                onChange={event => {
+                                    const value = event.target.value;
+                                    const ids = Array.isArray(value) ? value.map(String) : String(value).split(",").filter(Boolean);
+                                    setAlertDraft(current => current ? { ...current, recipient_user_ids: ids } : current);
+                                }}
+                                helperText="Only active System Admin accounts with a valid email address are available."
+                            >
+                                {operationalAlerts.recipients.map(recipient => (
+                                    <MenuItem key={recipient._id} value={recipient._id}>
+                                        <Checkbox checked={alertDraft.recipient_user_ids.includes(recipient._id)} />
+                                        <Box>
+                                            <Typography variant="body2">{recipient.name}</Typography>
+                                            <Typography variant="caption" color="text.secondary">{recipient.email}</Typography>
+                                        </Box>
+                                    </MenuItem>
+                                ))}
+                            </TextField>
+                            <Box>
+                                <Typography variant="body2" fontWeight={650} mb={0.5}>Alert categories</Typography>
+                                <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" } }}>
+                                    {(Object.keys(ALERT_CATEGORY_LABELS) as Array<keyof OperationalAlertPolicy["categories"]>).map(key => (
+                                        <FormControlLabel
+                                            key={key}
+                                            control={
+                                                <Checkbox
+                                                    checked={alertDraft.categories[key]}
+                                                    onChange={event => setAlertDraft(current => current ? {
+                                                        ...current,
+                                                        categories: { ...current.categories, [key]: event.target.checked }
+                                                    } : current)}
+                                                />
+                                            }
+                                            label={ALERT_CATEGORY_LABELS[key]}
+                                        />
+                                    ))}
+                                </Box>
+                            </Box>
+                            <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1.5 }}>
+                                <TextField
+                                    type="number"
+                                    label="Application error threshold"
+                                    value={alertDraft.application_error_threshold}
+                                    inputProps={{ min: 1, max: 10000 }}
+                                    onChange={event => setAlertDraft(current => current ? { ...current, application_error_threshold: Number(event.target.value) } : current)}
+                                />
+                                <TextField
+                                    select
+                                    label="Error window"
+                                    value={alertDraft.window_minutes}
+                                    onChange={event => setAlertDraft(current => current ? { ...current, window_minutes: Number(event.target.value) as 5 | 15 | 30 } : current)}
+                                >
+                                    {[5, 15, 30].map(value => <MenuItem key={value} value={value}>{value} minutes</MenuItem>)}
+                                </TextField>
+                            </Box>
+                            <TextField
+                                select
+                                fullWidth
+                                label="Repeat notification cooldown"
+                                value={alertDraft.cooldown_minutes}
+                                onChange={event => setAlertDraft(current => current ? {
+                                    ...current,
+                                    cooldown_minutes: Number(event.target.value) as OperationalAlertPolicy["cooldown_minutes"]
+                                } : current)}
+                                helperText="A recovery notification is sent once the condition clears."
+                            >
+                                {[15, 30, 60, 180, 360, 720, 1440].map(value => (
+                                    <MenuItem key={value} value={value}>{value < 60 ? `${value} minutes` : `${value / 60} hour${value === 60 ? "" : "s"}`}</MenuItem>
+                                ))}
+                            </TextField>
+                        </Stack>
+                    )}
+                </DialogContent>
+                <DialogActions>
+                    <Button disabled={alertSaving} onClick={() => setAlertDialogOpen(false)}>Cancel</Button>
+                    <Button variant="contained" disabled={alertSaving || !alertDraft} onClick={() => void saveOperationalAlerts()}>
+                        {alertSaving ? "Saving…" : "Save"}
+                    </Button>
+                </DialogActions>
+            </Dialog>
             <Dialog open={retentionConfirmOpen} onClose={() => !retentionSaving && setRetentionConfirmOpen(false)} maxWidth="sm" fullWidth>
                 <DialogTitle>Change system event retention?</DialogTitle>
                 <DialogContent>

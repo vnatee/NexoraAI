@@ -42,6 +42,8 @@ import {
     IntegrationConnectionSummary,
     SystemHealthSnapshot,
     SystemOperationEventsResponse,
+    OperationalAlertPolicy,
+    OperationalAlertsResponse,
     LicenseStatusResponse,
     NamedUserSeatsResponse,
     AgentAuditEvent,
@@ -3200,6 +3202,33 @@ export async function updateSystemEventRetentionApi(retentionDays: number, idTok
     });
     const data = await readJsonResponse<{ retention_days: number }>(response, "Unable to update system event retention");
     return Number(data.retention_days);
+}
+
+export async function getOperationalAlertsApi(idToken: string): Promise<OperationalAlertsResponse> {
+    const response = await fetch("/admin/operational-alerts", { headers: await getHeaders(idToken) });
+    return readJsonResponse<OperationalAlertsResponse>(response, "Unable to load operational alert settings");
+}
+
+export async function updateOperationalAlertsApi(
+    policy: OperationalAlertPolicy,
+    idToken: string
+): Promise<OperationalAlertPolicy> {
+    const response = await fetch("/admin/operational-alerts", {
+        method: "PUT",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify(policy)
+    });
+    const data = await readJsonResponse<{ policy: OperationalAlertPolicy }>(response, "Unable to save operational alert settings");
+    return data.policy;
+}
+
+export async function testOperationalAlertsApi(idToken: string): Promise<number> {
+    const response = await fetch("/admin/operational-alerts/test", {
+        method: "POST",
+        headers: await getHeaders(idToken)
+    });
+    const data = await readJsonResponse<{ success: boolean; recipient_count: number }>(response, "Unable to send operational alert test");
+    return Number(data.recipient_count || 0);
 }
 
 export async function getLicenseStatusApi(idToken: string): Promise<LicenseStatusResponse> {

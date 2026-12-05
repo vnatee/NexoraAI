@@ -342,6 +342,19 @@ from mongo_table_connecters.system_events import (
     save_system_event_retention_days,
     system_event_retention_days,
 )
+from mongo_table_connecters.operational_alerts import (
+    ensure_operational_alert_indexes,
+    get_operational_alert_policy,
+    list_operational_alert_deliveries,
+    normalize_operational_alert_policy,
+    save_operational_alert_policy,
+    serialize_operational_alert,
+)
+from core.operational_alert_service import (
+    evaluate_operational_alerts,
+    send_operational_alert_test,
+    validate_operational_alert_policy,
+)
 from agent_runtime.observability import AuditTrail
 from mongo_table_connecters.data_group import (
     EXPOSURE_EXTERNAL,
@@ -7599,6 +7612,103 @@ async def admin_update_system_event_retention(auth_claims: dict[str, Any]):
         return jsonify({"error": str(error)}), 400
 
 
+def _operational_alert_configuration() -> dict[str, Any]:
+    database = get_database()
+    recipients = []
+    for item in database["users"].find(
+        {"delete_at": None, "active": True, "is_sys_admin": True},
+        {"_id": 1, "first_name": 1, "last_name": 1, "email": 1, "ad_email": 1},
+    ).sort([("first_name", 1), ("last_name", 1)]):
+        address = str(item.get("email") or item.get("ad_email") or "").strip()
+        if not address:
+            continue
+        name = " ".join(
+            value
+            for value in (
+                str(item.get("first_name") or "").strip(),
+                str(item.get("last_name") or "").strip(),
+            )
+            if value
+        ) or address
+        recipients.append(
+            {"_id": str(item.get("_id") or ""), "name": name, "email": address}
+        )
+    mail_profiles = []
+    for item in database["mail_connections"].find(
+        {
+            "delete_at": None,
+            "enabled": True,
+            "account_mode": "shared",
+        },
+        {"_id": 1, "name": 1, "email_address": 1, "provider": 1, "owner_scope": 1, "team_id": 1},
+    ).sort("name", 1):
+        if mail_owner_scope(item) != "system":
+            continue
+        mail_profiles.append(
+            {
+                "_id": str(item.get("_id") or ""),
+                "name": str(item.get("name") or item.get("email_address") or item.get("_id")),
+                "email_address": str(item.get("email_address") or ""),
+                "provider": str(item.get("provider") or "generic"),
+            }
+        )
+    return {"recipients": recipients, "mail_profiles": mail_profiles}
+
+
+@bp.get("/admin/operational-alerts")
+@authenticated
+async def admin_operational_alerts(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    try:
+        policy = await asyncio.to_thread(get_operational_alert_policy)
+        configuration = await asyncio.to_thread(_operational_alert_configuration)
+        history = await asyncio.to_thread(list_operational_alert_deliveries, limit=20)
+        return jsonify(
+            {
+                "policy": serialize_operational_alert(policy),
+                "history": [serialize_operational_alert(item) for item in history],
+                **configuration,
+            }
+        )
+    except Exception as error:
+        return error_response(error, "/admin/operational-alerts")
+
+
+@bp.put("/admin/operational-alerts")
+@authenticated
+async def admin_update_operational_alerts(auth_claims: dict[str, Any]):
+    actor = _require_system_admin(auth_claims)
+    try:
+        existing = await asyncio.to_thread(get_operational_alert_policy)
+        policy = normalize_operational_alert_policy(
+            await request.get_json(),
+            actor_id=str(actor.get("_id") or ""),
+            existing=existing,
+        )
+        await asyncio.to_thread(validate_operational_alert_policy, policy)
+        saved = await asyncio.to_thread(save_operational_alert_policy, policy)
+        return jsonify({"policy": serialize_operational_alert(saved)})
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+
+
+@bp.post("/admin/operational-alerts/test")
+@authenticated
+async def admin_test_operational_alerts(auth_claims: dict[str, Any]):
+    _require_system_admin(auth_claims)
+    try:
+        policy = await asyncio.to_thread(get_operational_alert_policy)
+        recipients = await send_operational_alert_test(policy)
+        return jsonify({"success": True, "recipient_count": recipients})
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error)}), 400
+    except Exception as error:
+        current_app.logger.warning(
+            "Operational alert test delivery failed: %s", type(error).__name__
+        )
+        return jsonify({"error": "Operational alert test delivery failed"}), 502
+
+
 async def _run_system_health_monitor() -> None:
     while True:
         try:
@@ -7606,6 +7716,8 @@ async def _run_system_health_monitor() -> None:
                 get_database(), current_app.config, os.environ
             )
             await asyncio.to_thread(record_health_snapshot, snapshot)
+            policy = await asyncio.to_thread(get_operational_alert_policy)
+            await evaluate_operational_alerts(policy, snapshot)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -8009,7 +8121,8 @@ async def remove_mail_config(auth_claims: dict[str, Any]):
     in_use = mail_bindings_collection.count_documents({"email_id": connection_id, "delete_at": None})
     if in_use:
         return jsonify({"error": f"Connection is assigned to {in_use} Agent(s); remove those bindings first"}), 409
-    automation_use = get_database()["usage_automation_policies"].count_documents(
+    database = get_database()
+    automation_use = database["usage_automation_policies"].count_documents(
         {"mail_connection_id": connection_id, "delete_at": None}
     )
     if automation_use:
@@ -8018,6 +8131,18 @@ async def remove_mail_config(auth_claims: dict[str, Any]):
                 "error": (
                     f"Connection is used by {automation_use} Report or alert policy(s); "
                     "change those policies first"
+                )
+            }
+        ), 409
+    operational_alert_use = database["operational_alert_policies"].count_documents(
+        {"_id": "system", "mail_connection_id": connection_id}
+    )
+    if operational_alert_use:
+        return jsonify(
+            {
+                "error": (
+                    "Connection is used by the Operational alert policy; "
+                    "change that policy first"
                 )
             }
         ), 409
@@ -16660,6 +16785,7 @@ async def setup_clients():
         ensure_usage_event_indexes()
         ensure_agent_audit_indexes()
         ensure_system_event_indexes()
+        ensure_operational_alert_indexes()
         configure_system_event_logging(current_app.config["observability_settings"])
         ensure_license_indexes()
         ensure_named_seat_indexes()
