@@ -220,6 +220,18 @@ def get_workspace_run(
     )
 
 
+def get_workspace_run_internal(run_id: str, *, team_id: str) -> dict[str, Any]:
+    document = runs.find_one(
+        {
+            "_id": required_identifier(run_id, "run_id"),
+            "team_id": required_identifier(team_id, "team_id"),
+        }
+    )
+    if document is None:
+        raise RunWorkspaceError("Run Workspace was not found", status_code=404)
+    return document
+
+
 def transition_workspace_run(
     run_id: str,
     *,
@@ -260,6 +272,58 @@ def transition_workspace_run(
     if result is None:
         raise RunWorkspaceError(
             "Run Workspace changed while the transition was being applied",
+            status_code=409,
+        )
+    return result
+
+
+def transition_workspace_run_internal(
+    run_id: str,
+    *,
+    team_id: str,
+    target_status: str,
+    system_actor: str,
+    stage: str = "",
+    reason_code: str = "workflow_progress",
+    at: datetime | None = None,
+) -> dict[str, Any]:
+    current = runs.find_one(
+        {
+            "_id": required_identifier(run_id, "run_id"),
+            "team_id": required_identifier(team_id, "team_id"),
+        }
+    )
+    if current is None:
+        raise RunWorkspaceError("Run Workspace was not found", status_code=404)
+    source, destination = validate_transition(current.get("status"), target_status)
+    now = utc_datetime(at)
+    transition = {
+        "from": source,
+        "to": destination,
+        "actor_id": f"system:{required_identifier(system_actor, 'system_actor')}",
+        "reason_code": str(reason_code or "workflow_progress")[:100],
+        "at": now,
+    }
+    updates: dict[str, Any] = {
+        "status": destination,
+        "stage": str(stage or destination)[:100],
+        "updated_at": now,
+        "last_transition": transition,
+    }
+    if destination in {"published", "cancelled", "archived"}:
+        updates["completed_at"] = now
+    result = runs.find_one_and_update(
+        {
+            "_id": current["_id"],
+            "team_id": current["team_id"],
+            "status": source,
+        },
+        {"$set": updates},
+        return_document=ReturnDocument.AFTER,
+    )
+    if result is None:
+        raise RunWorkspaceError(
+            "Run Workspace changed while workflow progress was being applied",
             status_code=409,
         )
     return result
