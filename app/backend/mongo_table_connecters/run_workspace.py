@@ -70,6 +70,10 @@ def ensure_run_workspace_indexes() -> None:
     )
     data_items.create_index("expires_at", expireAfterSeconds=0)
     artifacts.create_index([("team_id", 1), ("run_id", 1), ("created_at", 1)])
+    artifacts.create_index(
+        [("team_id", 1), ("run_id", 1), ("artifact_type", 1), ("lineage_item_ids", 1)],
+        name="run_artifact_lineage",
+    )
     artifacts.create_index("expires_at", expireAfterSeconds=0)
 
 
@@ -727,6 +731,31 @@ def list_run_artifacts(
                 "team_id": run["team_id"],
             }
         ).sort("created_at", 1)
+    )
+
+
+def find_run_artifact_by_type_and_lineage(
+    run_id: str,
+    *,
+    team_id: str,
+    actor_id: str = "",
+    agent_id: str = "",
+    artifact_type: str,
+    lineage_item_ids: list[str],
+) -> dict[str, Any] | None:
+    run = get_workspace_run(
+        run_id,
+        team_id=team_id,
+        actor_id=actor_id,
+        agent_id=agent_id,
+    )
+    return artifacts.find_one(
+        {
+            "run_id": run["_id"],
+            "team_id": run["team_id"],
+            "artifact_type": workflow_type(artifact_type),
+            "lineage_item_ids": normalized_lineage_ids(lineage_item_ids),
+        }
     )
 
 

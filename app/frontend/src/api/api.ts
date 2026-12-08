@@ -52,6 +52,7 @@ import {
     RunWorkspace,
     RunWorkspaceDetail,
     RunWorkflowTask,
+    RunArtifact,
     AgentCatalogItem,
     AgentCatalogUpgradePlan,
     Agent,
@@ -3457,6 +3458,39 @@ export async function retainRunWorkspaceApi(
     });
     const data = await parseMCPResponse(response);
     return data.run;
+}
+
+export async function createRunVisualBriefApi(
+    runId: string,
+    dataItemId: string,
+    teamId: string,
+    idToken: string
+): Promise<RunArtifact> {
+    const response = await fetch(`/run-workspaces/${encodeURIComponent(runId)}/visual-briefs`, {
+        method: "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ team_id: teamId, data_item_id: dataItemId })
+    });
+    const data = await parseMCPResponse(response);
+    return data.artifact;
+}
+
+export async function getRunArtifactContentApi(
+    runId: string,
+    artifactId: string,
+    teamId: string,
+    idToken: string
+): Promise<Blob> {
+    const query = new URLSearchParams({ team_id: teamId });
+    const response = await fetch(
+        `/run-workspaces/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}/content?${query}`,
+        { headers: await getHeaders(idToken) }
+    );
+    if (!response.ok) {
+        await parseMCPResponse(response);
+        throw new Error("Run artifact could not be downloaded");
+    }
+    return response.blob();
 }
 
 export async function update_database_binding(payload: any, idToken: string): Promise<any> {

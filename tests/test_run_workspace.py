@@ -372,7 +372,11 @@ def test_indexes_cover_acl_lifecycle_idempotency_and_ttl(workspace):
 
     assert len(workspace["runs"].indexes) == 4
     assert len(workspace["data_items"].indexes) == 3
-    assert len(workspace["artifacts"].indexes) == 2
+    assert len(workspace["artifacts"].indexes) == 3
+    assert any(
+        options.get("name") == "run_artifact_lineage"
+        for _keys, options in workspace["artifacts"].indexes
+    )
     assert len(workspace["schemas"].indexes) == 2
     assert any(
         kwargs.get("expireAfterSeconds") == 0

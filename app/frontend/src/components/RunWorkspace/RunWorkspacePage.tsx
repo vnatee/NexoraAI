@@ -18,13 +18,18 @@ import {
     Typography
 } from "@mui/material";
 import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
+import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
+import DownloadIcon from "@mui/icons-material/Download";
+import OpenInNewIcon from "@mui/icons-material/OpenInNew";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import ReplayIcon from "@mui/icons-material/Replay";
 import RuleIcon from "@mui/icons-material/Rule";
 import { useMsal } from "@azure/msal-react";
 
 import {
+    createRunVisualBriefApi,
     getRunWorkspaceApi,
+    getRunArtifactContentApi,
     listRunWorkspacesApi,
     retainRunWorkspaceApi,
     retryRunWorkflowTaskApi,
@@ -184,6 +189,70 @@ export function RunWorkspacePage({ team }: Props) {
         }
     };
 
+    const renderVisualBrief = async (dataItemId: string) => {
+        if (!detail) return;
+        setSubmitting(true);
+        setError("");
+        try {
+            const token = await getToken(instance);
+            await createRunVisualBriefApi(
+                detail.run.id,
+                dataItemId,
+                team._id,
+                token ?? ""
+            );
+            await loadDetail(detail.run.id);
+        } catch (value) {
+            setError(value instanceof Error ? value.message : "Visual Brief could not be rendered");
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    const openArtifact = async (
+        artifactId: string,
+        filename: string,
+        preview: boolean
+    ) => {
+        if (!detail) return;
+        const previewWindow = preview ? window.open("", "_blank") : null;
+        if (preview && !previewWindow) {
+            setError("The browser blocked the preview window. Allow pop-ups and try again.");
+            return;
+        }
+        setSubmitting(true);
+        setError("");
+        try {
+            const token = await getToken(instance);
+            const content = await getRunArtifactContentApi(
+                detail.run.id,
+                artifactId,
+                team._id,
+                token ?? ""
+            );
+            const url = URL.createObjectURL(content);
+            if (preview && previewWindow) {
+                previewWindow.opener = null;
+                previewWindow.location.href = url;
+                window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+            } else {
+                previewWindow?.close();
+                const anchor = document.createElement("a");
+                anchor.href = url;
+                anchor.download = filename || "run-artifact";
+                document.body.appendChild(anchor);
+                anchor.click();
+                anchor.remove();
+                URL.revokeObjectURL(url);
+            }
+        } catch (value) {
+            previewWindow?.close();
+            setError(value instanceof Error ? value.message : "Run artifact could not be opened");
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
     return (
         <Stack spacing={2} sx={{ width: "100%" }}>
             <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ xs: "stretch", sm: "center" }} justifyContent="space-between">
@@ -335,6 +404,17 @@ export function RunWorkspacePage({ team }: Props) {
                                                     </Box>
                                                     <Chip size="small" color={statusColor(item.status)} label={readable(item.status)} />
                                                 </Stack>
+                                                {item.item_type === "visual_brief" && item.status === "validated" && (
+                                                    <Button
+                                                        size="small"
+                                                        startIcon={<AutoAwesomeIcon />}
+                                                        disabled={submitting}
+                                                        onClick={() => void renderVisualBrief(item.id)}
+                                                        sx={{ mt: 1 }}
+                                                    >
+                                                        Render visual brief
+                                                    </Button>
+                                                )}
                                                 {item.payload !== undefined && (
                                                     <Box component="pre" sx={{ mt: 1, mb: 0, p: 1, borderRadius: 1, bgcolor: "action.hover", maxHeight: 220, overflow: "auto", fontSize: 12, whiteSpace: "pre-wrap" }}>
                                                         {JSON.stringify(item.payload, null, 2)}
@@ -353,12 +433,32 @@ export function RunWorkspacePage({ team }: Props) {
                                     <Stack spacing={1}>
                                         {detail.artifacts.map(artifact => (
                                             <Paper key={artifact.id} variant="outlined" sx={{ p: 1.25 }}>
-                                                <Stack direction="row" justifyContent="space-between" gap={1}>
+                                                <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" gap={1}>
                                                     <Box>
                                                         <Typography variant="body2" fontWeight={600}>{artifact.filename}</Typography>
                                                         <Typography variant="caption" color="text.secondary">{readable(artifact.artifact_type)} · {artifact.content_type} · {(artifact.size / 1024).toFixed(1)} KB</Typography>
                                                     </Box>
-                                                    <Chip size="small" label={readable(artifact.direction)} />
+                                                    <Stack direction="row" spacing={0.5} alignItems="center">
+                                                        <Chip size="small" label={readable(artifact.direction)} />
+                                                        {artifact.content_type.toLowerCase().startsWith("text/html") && (
+                                                            <Button
+                                                                size="small"
+                                                                startIcon={<OpenInNewIcon />}
+                                                                disabled={submitting}
+                                                                onClick={() => void openArtifact(artifact.id, artifact.filename, true)}
+                                                            >
+                                                                Preview
+                                                            </Button>
+                                                        )}
+                                                        <Button
+                                                            size="small"
+                                                            startIcon={<DownloadIcon />}
+                                                            disabled={submitting}
+                                                            onClick={() => void openArtifact(artifact.id, artifact.filename, false)}
+                                                        >
+                                                            Download
+                                                        </Button>
+                                                    </Stack>
                                                 </Stack>
                                             </Paper>
                                         ))}

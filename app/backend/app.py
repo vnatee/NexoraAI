@@ -231,6 +231,7 @@ from mongo_table_connecters.run_workflow_tasks import (
 from mongo_table_connecters.run_workspace import (
     create_workspace_run,
     ensure_run_workspace_indexes,
+    get_run_artifact,
     get_workspace_run,
     list_run_artifacts,
     list_run_data_items,
@@ -651,9 +652,19 @@ from core.attachment_store import (
     AttachmentStore,
     create_attachment_store,
 )
-from core.run_artifact_service import retain_run_workspace_resources
-from core.run_artifact_store import RunArtifactStore, create_run_artifact_store
+from core.run_artifact_service import (
+    read_run_artifact,
+    retain_run_workspace_resources,
+)
+from core.run_artifact_store import (
+    RunArtifactIntegrityError,
+    RunArtifactNotFoundError,
+    RunArtifactStore,
+    RunArtifactStoreError,
+    create_run_artifact_store,
+)
 from core.run_workspace import RunWorkspaceError
+from core.visual_brief_service import create_visual_brief_artifact
 from core.document_attachments import (
     DisabledMalwareScanner,
     DocumentAttachmentError,
@@ -7700,6 +7711,91 @@ async def retain_run_workspace_route(auth_claims: dict[str, Any], run_id: str):
         )
         return jsonify({"run": serialize_workspace_run(retained)})
     except (AccessControlError, RunWorkspaceError) as error:
+        return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
+
+
+@bp.post("/run-workspaces/<run_id>/visual-briefs")
+@authenticated
+async def create_run_visual_brief_route(
+    auth_claims: dict[str, Any], run_id: str
+):
+    try:
+        body = await request.get_json()
+        if not isinstance(body, dict):
+            raise RunWorkspaceError("request must be json")
+        team_id = str(body.get("team_id") or "").strip()
+        user, _team = _require_team_access(auth_claims, team_id)
+        store = current_app.config.get(CONFIG_RUN_ARTIFACT_STORE)
+        if store is None:
+            raise RunWorkspaceError(
+                "Run artifact storage must be configured before rendering a Visual Brief",
+                status_code=503,
+            )
+        artifact, created = await create_visual_brief_artifact(
+            store,
+            run_id=run_id,
+            team_id=team_id,
+            actor_id=str(user.get("_id") or ""),
+            data_item_id=str(body.get("data_item_id") or ""),
+        )
+        return jsonify(
+            {"artifact": serialize_run_artifact(artifact), "created": created}
+        ), (201 if created else 200)
+    except RunArtifactNotFoundError as error:
+        return jsonify({"error": str(error)}), 404
+    except RunArtifactIntegrityError as error:
+        return jsonify({"error": str(error)}), 409
+    except (AccessControlError, RunWorkspaceError, RunArtifactStoreError) as error:
+        return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
+
+
+@bp.get("/run-workspaces/<run_id>/artifacts/<artifact_id>/content")
+@authenticated
+async def get_run_artifact_content_route(
+    auth_claims: dict[str, Any], run_id: str, artifact_id: str
+):
+    try:
+        team_id = str(request.args.get("team_id") or "").strip()
+        user, _team = _require_team_access(auth_claims, team_id)
+        store = current_app.config.get(CONFIG_RUN_ARTIFACT_STORE)
+        if store is None:
+            raise RunWorkspaceError(
+                "Run artifact storage is not configured",
+                status_code=503,
+            )
+        stored = await read_run_artifact(
+            store,
+            artifact_id,
+            run_id=run_id,
+            team_id=team_id,
+            actor_id=str(user.get("_id") or ""),
+        )
+        metadata = await asyncio.to_thread(
+            get_run_artifact,
+            artifact_id,
+            run_id=run_id,
+            team_id=team_id,
+            actor_id=str(user.get("_id") or ""),
+        )
+        filename = str(metadata.get("filename") or "run-artifact")
+        response = await make_response(stored.content)
+        response.headers["Content-Type"] = stored.info.content_type
+        response.headers["Content-Disposition"] = (
+            "attachment; filename=\"run-artifact\"; "
+            f"filename*=UTF-8''{quote(filename, safe='')}"
+        )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        if stored.info.content_type.lower().startswith("text/html"):
+            response.headers["Content-Security-Policy"] = (
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+            )
+        return response
+    except RunArtifactNotFoundError as error:
+        return jsonify({"error": str(error)}), 404
+    except RunArtifactIntegrityError as error:
+        return jsonify({"error": str(error)}), 409
+    except (AccessControlError, RunWorkspaceError, RunArtifactStoreError) as error:
         return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
 
 
