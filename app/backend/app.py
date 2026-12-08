@@ -633,6 +633,7 @@ from core.attachment_store import (
     AttachmentStore,
     create_attachment_store,
 )
+from core.run_artifact_store import RunArtifactStore, create_run_artifact_store
 from core.document_attachments import (
     DisabledMalwareScanner,
     DocumentAttachmentError,
@@ -678,6 +679,8 @@ from config import (
     CONFIG_OPENAI_CLIENT,
     CONFIG_QUERY_REWRITING_ENABLED,
     CONFIG_REASONING_EFFORT_ENABLED,
+    CONFIG_RUN_ARTIFACT_CLEANUP_TASK,
+    CONFIG_RUN_ARTIFACT_STORE,
     CONFIG_LLM_PROFILES,
     CONFIG_LLM_PROFILE_CLIENTS,
     CONFIG_RUNTIME_SETTINGS,
@@ -10227,6 +10230,27 @@ async def _run_attachment_cleanup(
             current_app.logger.exception("Unable to clean up expired Chat attachments")
 
 
+async def _run_run_artifact_cleanup(
+    store: RunArtifactStore,
+    interval_seconds: float,
+) -> None:
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            deleted = await store.delete_expired()
+            if deleted:
+                current_app.logger.info(
+                    "Expired Run Workspace artifacts removed: objects=%d",
+                    deleted,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            current_app.logger.exception(
+                "Unable to clean up expired Run Workspace artifacts"
+            )
+
+
 async def _run_ingestion_job(job_id: str) -> None:
     job = await asyncio.to_thread(claim_ingestion_job, job_id, INGESTION_WORKER_ID)
     if not job:
@@ -16948,6 +16972,51 @@ async def setup_clients():
     current_app.config[CONFIG_CHAT_ATTACHMENT_PROCESSORS] = file_processors or {}
     if attachment_container_client:
         current_app.config[CONFIG_CHAT_ATTACHMENT_CONTAINER_CLIENT] = attachment_container_client
+
+    run_artifact_backend = os.getenv("RUN_ARTIFACT_STORE", "disabled").strip().lower()
+    run_artifact_container = None
+    if run_artifact_backend == "azure":
+        run_artifact_container_name = os.getenv(
+            "AZURE_RUN_ARTIFACTS_CONTAINER", ""
+        ).strip()
+        if not run_artifact_container_name:
+            raise ValueError(
+                "AZURE_RUN_ARTIFACTS_CONTAINER must be set when "
+                "RUN_ARTIFACT_STORE=azure"
+            )
+        run_artifact_container = ContainerClient(
+            f"https://{AZURE_STORAGE_ACCOUNT}.blob.core.windows.net",
+            run_artifact_container_name,
+            credential=azure_credential,
+        )
+    run_artifact_store = create_run_artifact_store(
+        os.environ,
+        azure_container=run_artifact_container,
+    )
+    current_app.config[CONFIG_RUN_ARTIFACT_STORE] = run_artifact_store
+    if run_artifact_store:
+        await run_artifact_store.ensure_ready()
+        try:
+            artifact_cleanup_interval = float(
+                os.getenv("RUN_ARTIFACT_CLEANUP_INTERVAL_SECONDS", "3600")
+            )
+        except ValueError as error:
+            raise ValueError(
+                "RUN_ARTIFACT_CLEANUP_INTERVAL_SECONDS must be numeric"
+            ) from error
+        if not math.isfinite(artifact_cleanup_interval) or artifact_cleanup_interval < 60:
+            raise ValueError(
+                "RUN_ARTIFACT_CLEANUP_INTERVAL_SECONDS must be at least 60"
+            )
+        artifact_cleanup_task = asyncio.create_task(
+            _run_run_artifact_cleanup(
+                run_artifact_store,
+                artifact_cleanup_interval,
+            )
+        )
+        BACKGROUND_TASKS.add(artifact_cleanup_task)
+        artifact_cleanup_task.add_done_callback(BACKGROUND_TASKS.discard)
+        current_app.config[CONFIG_RUN_ARTIFACT_CLEANUP_TASK] = artifact_cleanup_task
     if attachment_store:
         try:
             cleanup_interval = float(os.getenv("CHAT_ATTACHMENT_CLEANUP_INTERVAL_SECONDS", "3600"))
@@ -17562,11 +17631,19 @@ async def close_clients():
             await cleanup_task
         except asyncio.CancelledError:
             pass
+    if cleanup_task := current_app.config.get(CONFIG_RUN_ARTIFACT_CLEANUP_TASK):
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
     if attachment_container := current_app.config.get(CONFIG_CHAT_ATTACHMENT_CONTAINER_CLIENT):
         await attachment_container.close()
     await current_app.config[CONFIG_SEARCH_CLIENT].close()
     if knowledge_store := current_app.config.get(CONFIG_KNOWLEDGE_STORE):
         await knowledge_store.close()
+    if run_artifact_store := current_app.config.get(CONFIG_RUN_ARTIFACT_STORE):
+        await run_artifact_store.close()
 
 
 def create_app():

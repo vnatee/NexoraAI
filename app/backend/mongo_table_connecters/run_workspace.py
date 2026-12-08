@@ -422,6 +422,7 @@ def register_run_artifact(
     sha256: str,
     lineage_item_ids: list[str] | None = None,
     classification: str = "internal",
+    artifact_id_value: str = "",
     at: datetime | None = None,
 ) -> dict[str, Any]:
     run = get_workspace_run(
@@ -443,9 +444,16 @@ def register_run_artifact(
     digest = str(sha256 or "").strip().lower()
     if not _SHA256.fullmatch(digest):
         raise RunWorkspaceError("Artifact sha256 must contain 64 hexadecimal characters")
+    if artifact_id_value:
+        try:
+            artifact_id = str(uuid.UUID(str(artifact_id_value)))
+        except (TypeError, ValueError, AttributeError) as error:
+            raise RunWorkspaceError("artifact_id must be a UUID") from error
+    else:
+        artifact_id = str(uuid.uuid4())
     created_at = utc_datetime(at)
     document = {
-        "_id": str(uuid.uuid4()),
+        "_id": artifact_id,
         "run_id": run["_id"],
         "team_id": run["team_id"],
         "artifact_type": workflow_type(artifact_type),
@@ -468,6 +476,55 @@ def register_run_artifact(
     }
     artifacts.insert_one(document)
     return document
+
+
+def get_run_artifact(
+    artifact_id: str,
+    *,
+    run_id: str,
+    team_id: str,
+    actor_id: str = "",
+    agent_id: str = "",
+) -> dict[str, Any]:
+    run = get_workspace_run(
+        run_id,
+        team_id=team_id,
+        actor_id=actor_id,
+        agent_id=agent_id,
+    )
+    document = artifacts.find_one(
+        {
+            "_id": required_identifier(artifact_id, "artifact_id"),
+            "run_id": run["_id"],
+            "team_id": run["team_id"],
+        }
+    )
+    if document is None:
+        raise RunWorkspaceError("Run artifact was not found", status_code=404)
+    return document
+
+
+def list_run_artifacts(
+    run_id: str,
+    *,
+    team_id: str,
+    actor_id: str = "",
+    agent_id: str = "",
+) -> list[dict[str, Any]]:
+    run = get_workspace_run(
+        run_id,
+        team_id=team_id,
+        actor_id=actor_id,
+        agent_id=agent_id,
+    )
+    return list(
+        artifacts.find(
+            {
+                "run_id": run["_id"],
+                "team_id": run["team_id"],
+            }
+        ).sort("created_at", 1)
+    )
 
 
 def retain_workspace_resources(
