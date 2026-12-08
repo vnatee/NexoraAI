@@ -65,6 +65,7 @@ import { IdentityManagementPage } from "./Tabs/IdentityManagementPage";
 import { Dashboard } from "../DashBoard/Dashboard";
 import FeedbackDashboardDialog from "../FeedbackDashboard/FeedbackDashboardDialog";
 import { SystemBrandingPage } from "./Tabs/SystemBrandingPage";
+import { RunWorkspacePage } from "../RunWorkspace";
 
 interface Props {
     open: boolean;
@@ -232,6 +233,16 @@ export function TeamManagementTabsDialog({ open, onClose, is_sys_admin, selectTe
             scope: "team",
             teamScoped: true,
             element: <AgentManagementPage team={managedTeam} isSystemAdmin={is_sys_admin} onAgentsChanged={onAgentsChanged} />
+        },
+        {
+            id: "run-workspace",
+            label: "Run Workspace",
+            permission: [],
+            group: "workspace",
+            scope: "team",
+            teamScoped: true,
+            selfPadded: true,
+            element: managedTeam ? <RunWorkspacePage team={managedTeam} /> : null
         },
         {
             id: "agent-catalog",

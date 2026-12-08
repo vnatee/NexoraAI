@@ -222,8 +222,25 @@ from mongo_table_connecters.evidence_matrix_jobs import (
     update_evidence_matrix_job_progress,
 )
 from mongo_table_connecters.run_data_schemas import ensure_run_data_schema_indexes
-from mongo_table_connecters.run_workflow_tasks import ensure_run_workflow_task_indexes
-from mongo_table_connecters.run_workspace import ensure_run_workspace_indexes
+from mongo_table_connecters.run_workflow_tasks import (
+    ensure_run_workflow_task_indexes,
+    list_run_workflow_tasks,
+    retry_run_workflow_task,
+    serialize_run_workflow_task,
+)
+from mongo_table_connecters.run_workspace import (
+    create_workspace_run,
+    ensure_run_workspace_indexes,
+    get_workspace_run,
+    list_run_artifacts,
+    list_run_data_items,
+    list_workspace_runs,
+    review_workspace_run,
+    retain_workspace_resources,
+    serialize_run_artifact,
+    serialize_run_data_item,
+    serialize_workspace_run,
+)
 from mongo_table_connecters.agent_invocation_keys import (
     ACCESS_TYPE_EXTERNAL,
     ACCESS_TYPE_INTERNAL,
@@ -634,7 +651,9 @@ from core.attachment_store import (
     AttachmentStore,
     create_attachment_store,
 )
+from core.run_artifact_service import retain_run_workspace_resources
 from core.run_artifact_store import RunArtifactStore, create_run_artifact_store
+from core.run_workspace import RunWorkspaceError
 from core.document_attachments import (
     DisabledMalwareScanner,
     DocumentAttachmentError,
@@ -7483,6 +7502,233 @@ async def _reconcile_managed_azure_mcp_servers() -> None:
         except Exception:
             current_app.logger.exception("Managed Azure MCP reconciliation scan failed")
         await asyncio.sleep(30)
+
+
+@bp.post("/run-workspaces")
+@authenticated
+async def create_run_workspace_route(auth_claims: dict[str, Any]):
+    try:
+        body = await request.get_json()
+        if not isinstance(body, dict):
+            raise RunWorkspaceError("request must be json")
+        team_id = str(body.get("team_id") or "").strip()
+        user, team = _require_team_access(auth_claims, team_id)
+        reviewer_ids = body.get("reviewer_user_ids") or []
+        if not isinstance(reviewer_ids, list):
+            raise RunWorkspaceError("reviewer_user_ids must be a list")
+        team_user_ids = {str(item) for item in (team.get("user_id") or [])}
+        if any(str(item) not in team_user_ids for item in reviewer_ids):
+            raise RunWorkspaceError(
+                "Every reviewer must be an active member of the selected Team"
+            )
+        raw_as_of = str(body.get("as_of") or "").strip()
+        try:
+            as_of = datetime.fromisoformat(raw_as_of.replace("Z", "+00:00"))
+        except ValueError as error:
+            raise RunWorkspaceError(
+                "as_of must be an ISO 8601 timestamp with timezone"
+            ) from error
+        if as_of.tzinfo is None:
+            raise RunWorkspaceError("as_of must include a timezone")
+        run, created = await asyncio.to_thread(
+            create_workspace_run,
+            team_id=team_id,
+            owner_id=str(user.get("_id") or ""),
+            workflow_type_name=body.get("workflow_type"),
+            as_of=as_of,
+            reviewer_user_ids=[str(item) for item in reviewer_ids],
+            metadata=body.get("metadata") or {},
+            retention_days_value=body.get("retention_days"),
+            idempotency_key=body.get("idempotency_key"),
+        )
+        return jsonify(
+            {"run": serialize_workspace_run(run), "created": created}
+        ), (201 if created else 200)
+    except (AccessControlError, RunWorkspaceError) as error:
+        return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
+
+
+@bp.get("/run-workspaces")
+@authenticated
+async def list_run_workspaces_route(auth_claims: dict[str, Any]):
+    try:
+        team_id = str(request.args.get("team_id") or "").strip()
+        user, _team = _require_team_access(auth_claims, team_id)
+        documents = await asyncio.to_thread(
+            list_workspace_runs,
+            team_id=team_id,
+            actor_id=str(user.get("_id") or ""),
+            status=str(request.args.get("status") or ""),
+            limit=int(request.args.get("limit") or 100),
+        )
+        return jsonify(
+            {"runs": [serialize_workspace_run(item) for item in documents]}
+        )
+    except (AccessControlError, RunWorkspaceError, ValueError) as error:
+        return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
+
+
+@bp.get("/run-workspaces/<run_id>")
+@authenticated
+async def get_run_workspace_route(auth_claims: dict[str, Any], run_id: str):
+    try:
+        team_id = str(request.args.get("team_id") or "").strip()
+        user, _team = _require_team_access(auth_claims, team_id)
+        actor_id = str(user.get("_id") or "")
+        run = await asyncio.to_thread(
+            get_workspace_run,
+            run_id,
+            team_id=team_id,
+            actor_id=actor_id,
+        )
+        tasks, items, artifacts = await asyncio.gather(
+            asyncio.to_thread(
+                list_run_workflow_tasks,
+                run_id,
+                team_id=team_id,
+                actor_id=actor_id,
+            ),
+            asyncio.to_thread(
+                list_run_data_items,
+                run_id,
+                team_id=team_id,
+                actor_id=actor_id,
+            ),
+            asyncio.to_thread(
+                list_run_artifacts,
+                run_id,
+                team_id=team_id,
+                actor_id=actor_id,
+            ),
+        )
+        return jsonify(
+            {
+                "run": serialize_workspace_run(run),
+                "tasks": [serialize_run_workflow_task(item) for item in tasks],
+                "data_items": [
+                    serialize_run_data_item(item, include_payload=True)
+                    for item in items
+                ],
+                "artifacts": [serialize_run_artifact(item) for item in artifacts],
+            }
+        )
+    except (AccessControlError, RunWorkspaceError) as error:
+        return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
+
+
+@bp.post("/run-workspaces/<run_id>/review")
+@authenticated
+async def review_run_workspace_route(auth_claims: dict[str, Any], run_id: str):
+    try:
+        body = await request.get_json()
+        if not isinstance(body, dict):
+            raise RunWorkspaceError("request must be json")
+        team_id = str(body.get("team_id") or "").strip()
+        user, _team = _require_team_access(auth_claims, team_id)
+        actor_id = str(user.get("_id") or "")
+        reviewed = await asyncio.to_thread(
+            review_workspace_run,
+            run_id,
+            team_id=team_id,
+            actor_id=actor_id,
+            action=body.get("action"),
+            comment=body.get("comment") or "",
+        )
+        if reviewed.get("status") == "approved":
+            try:
+                store = current_app.config.get(CONFIG_RUN_ARTIFACT_STORE)
+                if store is None:
+                    await asyncio.to_thread(
+                        retain_workspace_resources,
+                        run_id,
+                        team_id=team_id,
+                        actor_id=actor_id,
+                    )
+                else:
+                    await retain_run_workspace_resources(
+                        store,
+                        run_id,
+                        team_id=team_id,
+                        actor_id=actor_id,
+                    )
+            except Exception:
+                current_app.logger.exception(
+                    "Approved Run Workspace retention requires retry: run_id=%s",
+                    run_id,
+                )
+            reviewed = await asyncio.to_thread(
+                get_workspace_run,
+                run_id,
+                team_id=team_id,
+                actor_id=actor_id,
+            )
+        return jsonify({"run": serialize_workspace_run(reviewed)})
+    except (AccessControlError, RunWorkspaceError) as error:
+        return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
+
+
+@bp.post("/run-workspaces/<run_id>/retain")
+@authenticated
+async def retain_run_workspace_route(auth_claims: dict[str, Any], run_id: str):
+    try:
+        body = await request.get_json()
+        if not isinstance(body, dict):
+            raise RunWorkspaceError("request must be json")
+        team_id = str(body.get("team_id") or "").strip()
+        user, _team = _require_team_access(auth_claims, team_id)
+        actor_id = str(user.get("_id") or "")
+        store = current_app.config.get(CONFIG_RUN_ARTIFACT_STORE)
+        if store is None:
+            await asyncio.to_thread(
+                retain_workspace_resources,
+                run_id,
+                team_id=team_id,
+                actor_id=actor_id,
+            )
+        else:
+            await retain_run_workspace_resources(
+                store,
+                run_id,
+                team_id=team_id,
+                actor_id=actor_id,
+            )
+        retained = await asyncio.to_thread(
+            get_workspace_run,
+            run_id,
+            team_id=team_id,
+            actor_id=actor_id,
+        )
+        return jsonify({"run": serialize_workspace_run(retained)})
+    except (AccessControlError, RunWorkspaceError) as error:
+        return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
+
+
+@bp.post("/run-workspaces/<run_id>/tasks/<task_id>/retry")
+@authenticated
+async def retry_run_workspace_task_route(
+    auth_claims: dict[str, Any], run_id: str, task_id: str
+):
+    try:
+        body = await request.get_json()
+        if not isinstance(body, dict):
+            raise RunWorkspaceError("request must be json")
+        team_id = str(body.get("team_id") or "").strip()
+        user, _team = _require_team_access(auth_claims, team_id)
+        retried = await asyncio.to_thread(
+            retry_run_workflow_task,
+            task_id,
+            run_id=run_id,
+            team_id=team_id,
+            actor_id=str(user.get("_id") or ""),
+        )
+        if retried is None:
+            raise RunWorkspaceError(
+                "Workflow task cannot be retried",
+                status_code=409,
+            )
+        return jsonify({"task": serialize_run_workflow_task(retried)})
+    except (AccessControlError, RunWorkspaceError) as error:
+        return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
 
 
 @bp.get("/admin/agent-audit-events")

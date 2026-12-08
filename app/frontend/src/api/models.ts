@@ -982,6 +982,107 @@ export interface AgentRunsResponse {
     retention_days: number;
 }
 
+export type RunWorkspaceStatus =
+    | "created"
+    | "collecting"
+    | "validating"
+    | "processing"
+    | "awaiting_review"
+    | "rejected"
+    | "approved"
+    | "published"
+    | "failed"
+    | "cancelled"
+    | "expired"
+    | "archived";
+
+export interface RunWorkspace {
+    id: string;
+    team_id: string;
+    owner_id: string;
+    workflow_type: string;
+    as_of: string;
+    status: RunWorkspaceStatus;
+    stage: string;
+    retention_class: "temporary" | "retained";
+    reviewer_user_ids: string[];
+    review?: {
+        action: "approve" | "reject";
+        reviewer_id: string;
+        comment: string;
+        reviewed_at: string;
+    } | null;
+    metadata: Record<string, unknown>;
+    created_at: string;
+    updated_at: string;
+    completed_at?: string | null;
+    expires_at?: string | null;
+}
+
+export interface RunWorkflowTask {
+    id: string;
+    run_id: string;
+    task_key: string;
+    task_type: string;
+    phase: "collecting" | "validating" | "processing";
+    status: "blocked" | "queued" | "running" | "succeeded" | "failed" | "cancelled";
+    stage: string;
+    progress_percent: number;
+    attempt: number;
+    max_attempts: number;
+    assigned_agent_id: string;
+    depends_on_task_keys: string[];
+    expected_schema_id: string;
+    expected_schema_version?: number | null;
+    output_item_ids: string[];
+    output_artifact_ids: string[];
+    error?: { code: string; message: string } | null;
+    created_at: string;
+    updated_at: string;
+    started_at?: string | null;
+    completed_at?: string | null;
+}
+
+export interface RunDataItem {
+    id: string;
+    run_id: string;
+    item_type: string;
+    schema_id: string;
+    schema_version: number;
+    checksum: string;
+    status: "staged" | "validated" | "rejected";
+    classification: string;
+    source: Record<string, unknown>;
+    lineage_item_ids: string[];
+    retention_class: string;
+    payload?: unknown;
+    created_at: string;
+    expires_at?: string | null;
+}
+
+export interface RunArtifact {
+    id: string;
+    run_id: string;
+    artifact_type: string;
+    direction: "input" | "intermediate" | "output";
+    filename: string;
+    content_type: string;
+    size: number;
+    sha256: string;
+    classification: string;
+    lineage_item_ids: string[];
+    retention_class: string;
+    created_at: string;
+    expires_at?: string | null;
+}
+
+export interface RunWorkspaceDetail {
+    run: RunWorkspace;
+    tasks: RunWorkflowTask[];
+    data_items: RunDataItem[];
+    artifacts: RunArtifact[];
+}
+
 export type SimpleAPIResponse = {
     message?: string;
     jobs?: IngestionJob[];

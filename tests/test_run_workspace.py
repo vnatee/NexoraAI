@@ -22,6 +22,15 @@ class _Result:
         self.modified_count = modified_count
 
 
+class _Cursor(list):
+    def sort(self, key, direction):
+        super().sort(key=lambda item: item.get(key), reverse=direction < 0)
+        return self
+
+    def limit(self, value):
+        return _Cursor(self[:value])
+
+
 class _Collection:
     def __init__(self):
         self.documents: dict[str, dict] = {}
@@ -34,6 +43,10 @@ class _Collection:
     @classmethod
     def _matches(cls, document, query):
         for key, expected in query.items():
+            if key == "$or":
+                if not any(cls._matches(document, branch) for branch in expected):
+                    return False
+                continue
             actual = document.get(key)
             if isinstance(expected, dict):
                 for operator, value in expected.items():
@@ -41,6 +54,9 @@ class _Collection:
                         return False
                     if operator == "$type" and value == "string" and not isinstance(actual, str):
                         return False
+            elif isinstance(actual, list):
+                if expected not in actual:
+                    return False
             elif actual != expected:
                 return False
         return True
@@ -54,6 +70,13 @@ class _Collection:
             if self._matches(document, query):
                 return deepcopy(document)
         return None
+
+    def find(self, query):
+        return _Cursor(
+            deepcopy(document)
+            for document in self.documents.values()
+            if self._matches(document, query)
+        )
 
     def find_one_and_update(self, query, update, *, return_document=None):
         for document in self.documents.values():
@@ -190,6 +213,65 @@ def test_transition_is_atomic_and_records_safe_metadata(workspace):
             team_id="team-1",
             actor_id="owner-1",
             target_status="approved",
+        )
+
+
+def test_run_listing_and_human_review_follow_acl_and_reviewer_assignment(workspace):
+    run, _created = _create_run(
+        reviewer_user_ids=["reviewer-1"],
+    )
+    other, _created = _create_run(
+        owner_id="owner-2",
+        authorized_user_ids=[],
+        reviewer_user_ids=[],
+        idempotency_key="other-run",
+    )
+    visible = run_workspace.list_workspace_runs(
+        team_id="team-1",
+        actor_id="reviewer-1",
+    )
+    assert [item["_id"] for item in visible] == [run["_id"]]
+    assert other["_id"] not in {item["_id"] for item in visible}
+
+    workspace["runs"].documents[run["_id"]]["status"] = "awaiting_review"
+    with pytest.raises(RunWorkspaceError, match="assigned reviewer") as denied:
+        run_workspace.review_workspace_run(
+            run["_id"],
+            team_id="team-1",
+            actor_id="owner-1",
+            action="approve",
+            comment="",
+            at=NOW,
+        )
+    assert denied.value.status_code == 403
+
+    approved = run_workspace.review_workspace_run(
+        run["_id"],
+        team_id="team-1",
+        actor_id="reviewer-1",
+        action="approve",
+        comment="Evidence checked",
+        at=NOW,
+    )
+    assert approved["status"] == "approved"
+    assert approved["review"] == {
+        "action": "approve",
+        "reviewer_id": "reviewer-1",
+        "comment": "Evidence checked",
+        "reviewed_at": NOW,
+    }
+
+
+def test_rejection_requires_reason(workspace):
+    run, _created = _create_run()
+    workspace["runs"].documents[run["_id"]]["status"] = "awaiting_review"
+    with pytest.raises(RunWorkspaceError, match="rejection reason"):
+        run_workspace.review_workspace_run(
+            run["_id"],
+            team_id="team-1",
+            actor_id="owner-1",
+            action="reject",
+            comment="",
         )
 
 

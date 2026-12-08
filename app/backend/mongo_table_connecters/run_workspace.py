@@ -15,6 +15,7 @@ from core.run_workspace import (
     DATA_STATUSES,
     MAX_METADATA_BYTES,
     RETENTION_CLASSES,
+    RUN_STATUSES,
     RunWorkspaceError,
     canonical_json,
     expires_at,
@@ -95,13 +96,23 @@ def _idempotency_hash(team_id: str, value: object) -> str | None:
 
 
 def _run_fingerprint(
-    *, kind: str, as_of: datetime, owner_id: str, metadata: dict[str, Any]
+    *,
+    kind: str,
+    as_of: datetime,
+    owner_id: str,
+    metadata: dict[str, Any],
+    authorized_user_ids: list[str],
+    authorized_agent_ids: list[str],
+    reviewer_user_ids: list[str],
 ) -> str:
     value = {
         "workflow_type": kind,
         "as_of": as_of.isoformat(),
         "owner_id": owner_id,
         "metadata": metadata,
+        "authorized_user_ids": authorized_user_ids,
+        "authorized_agent_ids": authorized_agent_ids,
+        "reviewer_user_ids": reviewer_user_ids,
     }
     return hashlib.sha256(canonical_json(value).encode()).hexdigest()
 
@@ -134,6 +145,7 @@ def create_workspace_run(
     as_of: datetime,
     authorized_user_ids: list[str] | None = None,
     authorized_agent_ids: list[str] | None = None,
+    reviewer_user_ids: list[str] | None = None,
     metadata: dict[str, Any] | None = None,
     retention_days_value: int | None = None,
     idempotency_key: str | None = None,
@@ -151,9 +163,19 @@ def create_workspace_run(
     if owner not in users:
         users.insert(0, owner)
     agents = _normalized_id_list(authorized_agent_ids, "authorized_agent_ids")
+    reviewers = _normalized_id_list(reviewer_user_ids, "reviewer_user_ids")
+    for reviewer in reviewers:
+        if reviewer not in users:
+            users.append(reviewer)
     key_hash = _idempotency_hash(team, idempotency_key)
     fingerprint = _run_fingerprint(
-        kind=kind, as_of=snapshot_time, owner_id=owner, metadata=safe_metadata
+        kind=kind,
+        as_of=snapshot_time,
+        owner_id=owner,
+        metadata=safe_metadata,
+        authorized_user_ids=users,
+        authorized_agent_ids=agents,
+        reviewer_user_ids=reviewers,
     )
     if key_hash:
         existing = runs.find_one(
@@ -172,6 +194,7 @@ def create_workspace_run(
         "owner_id": owner,
         "authorized_user_ids": users,
         "authorized_agent_ids": agents,
+        "reviewer_user_ids": reviewers,
         "workflow_type": kind,
         "as_of": snapshot_time,
         "status": "created",
@@ -186,6 +209,7 @@ def create_workspace_run(
         "completed_at": None,
         "expires_at": expires_at(created_at, days),
         "last_transition": None,
+        "review": None,
     }
     try:
         runs.insert_one(document)
@@ -232,6 +256,34 @@ def get_workspace_run_internal(run_id: str, *, team_id: str) -> dict[str, Any]:
     return document
 
 
+def list_workspace_runs(
+    *,
+    team_id: str,
+    actor_id: str,
+    status: str = "",
+    limit: int = 100,
+    include_all_team_runs: bool = False,
+) -> list[dict[str, Any]]:
+    normalized_team = required_identifier(team_id, "team_id")
+    normalized_actor = required_identifier(actor_id, "actor_id")
+    try:
+        normalized_limit = max(1, min(int(limit), 500))
+    except (TypeError, ValueError) as error:
+        raise RunWorkspaceError("limit must be an integer") from error
+    query: dict[str, Any] = {"team_id": normalized_team}
+    if status:
+        normalized_status = str(status).strip().lower()
+        if normalized_status not in RUN_STATUSES:
+            raise RunWorkspaceError("Run status is invalid")
+        query["status"] = normalized_status
+    if not include_all_team_runs:
+        query["$or"] = [
+            {"owner_id": normalized_actor},
+            {"authorized_user_ids": normalized_actor},
+        ]
+    return list(runs.find(query).sort("created_at", -1).limit(normalized_limit))
+
+
 def transition_workspace_run(
     run_id: str,
     *,
@@ -272,6 +324,73 @@ def transition_workspace_run(
     if result is None:
         raise RunWorkspaceError(
             "Run Workspace changed while the transition was being applied",
+            status_code=409,
+        )
+    return result
+
+
+def review_workspace_run(
+    run_id: str,
+    *,
+    team_id: str,
+    actor_id: str,
+    action: str,
+    comment: str,
+    at: datetime | None = None,
+) -> dict[str, Any]:
+    current = get_workspace_run(run_id, team_id=team_id, actor_id=actor_id)
+    normalized_action = str(action or "").strip().lower()
+    if normalized_action not in {"approve", "reject"}:
+        raise RunWorkspaceError("Review action must be approve or reject")
+    reviewers = set(current.get("reviewer_user_ids") or [])
+    if reviewers and actor_id not in reviewers:
+        raise RunWorkspaceError(
+            "Only an assigned reviewer can review this Run Workspace",
+            status_code=403,
+        )
+    normalized_comment = str(comment or "").strip()
+    if normalized_action == "reject" and not normalized_comment:
+        raise RunWorkspaceError("A rejection reason is required")
+    if len(normalized_comment) > 2000:
+        raise RunWorkspaceError("Review comment must not exceed 2000 characters")
+    source, destination = validate_transition(
+        current.get("status"),
+        "approved" if normalized_action == "approve" else "rejected",
+    )
+    now = utc_datetime(at)
+    reviewer = required_identifier(actor_id, "actor_id")
+    review = {
+        "action": normalized_action,
+        "reviewer_id": reviewer,
+        "comment": normalized_comment,
+        "reviewed_at": now,
+    }
+    result = runs.find_one_and_update(
+        {
+            "_id": current["_id"],
+            "team_id": current["team_id"],
+            "status": source,
+        },
+        {
+            "$set": {
+                "status": destination,
+                "stage": destination,
+                "review": review,
+                "updated_at": now,
+                "last_transition": {
+                    "from": source,
+                    "to": destination,
+                    "actor_id": reviewer,
+                    "reason_code": f"human_review_{normalized_action}",
+                    "at": now,
+                },
+            }
+        },
+        return_document=ReturnDocument.AFTER,
+    )
+    if result is None:
+        raise RunWorkspaceError(
+            "Run Workspace changed while the review was being applied",
             status_code=409,
         )
     return result
@@ -415,6 +534,26 @@ def get_run_data_item(
     if document is None:
         raise RunWorkspaceError("Structured data was not found", status_code=404)
     return document
+
+
+def list_run_data_items(
+    run_id: str,
+    *,
+    team_id: str,
+    actor_id: str = "",
+    agent_id: str = "",
+) -> list[dict[str, Any]]:
+    run = get_workspace_run(
+        run_id,
+        team_id=team_id,
+        actor_id=actor_id,
+        agent_id=agent_id,
+    )
+    return list(
+        data_items.find(
+            {"run_id": run["_id"], "team_id": run["team_id"]}
+        ).sort("created_at", 1)
+    )
 
 
 def set_run_data_item_validation(
@@ -655,6 +794,8 @@ def serialize_workspace_run(document: dict[str, Any]) -> dict[str, Any]:
         "completed_at": document.get("completed_at"),
         "expires_at": document.get("expires_at"),
         "metadata": dict(document.get("metadata") or {}),
+        "reviewer_user_ids": list(document.get("reviewer_user_ids") or []),
+        "review": dict(document.get("review") or {}) or None,
     }
 
 
@@ -679,3 +820,21 @@ def serialize_run_data_item(
     if include_payload:
         result["payload"] = document.get("payload")
     return result
+
+
+def serialize_run_artifact(document: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(document.get("_id") or ""),
+        "run_id": str(document.get("run_id") or ""),
+        "artifact_type": str(document.get("artifact_type") or ""),
+        "direction": str(document.get("direction") or ""),
+        "filename": str(document.get("filename") or ""),
+        "content_type": str(document.get("content_type") or ""),
+        "size": int(document.get("size") or 0),
+        "sha256": str(document.get("sha256") or ""),
+        "classification": str(document.get("classification") or ""),
+        "lineage_item_ids": list(document.get("lineage_item_ids") or []),
+        "retention_class": str(document.get("retention_class") or ""),
+        "created_at": document.get("created_at"),
+        "expires_at": document.get("expires_at"),
+    }

@@ -49,6 +49,9 @@ import {
     AgentAuditEvent,
     AgentRun,
     AgentRunsResponse,
+    RunWorkspace,
+    RunWorkspaceDetail,
+    RunWorkflowTask,
     AgentCatalogItem,
     AgentCatalogUpgradePlan,
     Agent,
@@ -3382,6 +3385,78 @@ export async function updateAgentAuditRetentionApi(
     });
     const data = await parseMCPResponse(response);
     return Number(data.retention_days);
+}
+
+export async function listRunWorkspacesApi(
+    teamId: string,
+    idToken: string,
+    status = ""
+): Promise<RunWorkspace[]> {
+    const query = new URLSearchParams({ team_id: teamId, limit: "100" });
+    if (status) query.set("status", status);
+    const response = await fetch(`/run-workspaces?${query}`, {
+        headers: await getHeaders(idToken)
+    });
+    const data = await parseMCPResponse(response);
+    return data.runs ?? [];
+}
+
+export async function getRunWorkspaceApi(
+    runId: string,
+    teamId: string,
+    idToken: string
+): Promise<RunWorkspaceDetail> {
+    const query = new URLSearchParams({ team_id: teamId });
+    const response = await fetch(`/run-workspaces/${encodeURIComponent(runId)}?${query}`, {
+        headers: await getHeaders(idToken)
+    });
+    return parseMCPResponse(response);
+}
+
+export async function reviewRunWorkspaceApi(
+    runId: string,
+    payload: { team_id: string; action: "approve" | "reject"; comment: string },
+    idToken: string
+): Promise<RunWorkspace> {
+    const response = await fetch(`/run-workspaces/${encodeURIComponent(runId)}/review`, {
+        method: "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+    });
+    const data = await parseMCPResponse(response);
+    return data.run;
+}
+
+export async function retryRunWorkflowTaskApi(
+    runId: string,
+    taskId: string,
+    teamId: string,
+    idToken: string
+): Promise<RunWorkflowTask> {
+    const response = await fetch(
+        `/run-workspaces/${encodeURIComponent(runId)}/tasks/${encodeURIComponent(taskId)}/retry`,
+        {
+            method: "POST",
+            headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+            body: JSON.stringify({ team_id: teamId })
+        }
+    );
+    const data = await parseMCPResponse(response);
+    return data.task;
+}
+
+export async function retainRunWorkspaceApi(
+    runId: string,
+    teamId: string,
+    idToken: string
+): Promise<RunWorkspace> {
+    const response = await fetch(`/run-workspaces/${encodeURIComponent(runId)}/retain`, {
+        method: "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify({ team_id: teamId })
+    });
+    const data = await parseMCPResponse(response);
+    return data.run;
 }
 
 export async function update_database_binding(payload: any, idToken: string): Promise<any> {
