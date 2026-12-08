@@ -674,6 +674,38 @@ def get_usage_analytics(
     )
 
 
+def workspace_run_usage(run_id: str) -> dict[str, Any]:
+    normalized_run_id = str(run_id or "").strip()
+    if not normalized_run_id:
+        raise ValueError("run_id is required")
+    records = list(
+        llm_collection.find({"metadata.workspace_run_id": normalized_run_id}).sort(
+            "create_at", 1
+        )
+    )
+    analytics = aggregate_usage(
+        records,
+        (),
+        price_profiles=list_price_profiles(),
+    )
+    overview = analytics["overview"]
+    return {
+        "requests": int(overview["requests"]),
+        "model_calls": int(overview["model_calls"]),
+        "input_tokens": int(overview["input_tokens"]),
+        "output_tokens": int(overview["output_tokens"]),
+        "reasoning_tokens": int(overview["reasoning_tokens"]),
+        "total_tokens": int(overview["total_tokens"]),
+        "estimated_cost_usd": float(overview["estimated_cost_usd"]),
+        "usage_coverage_percent": float(overview["usage_coverage_percent"]),
+        "pricing_coverage_percent": float(overview["pricing_coverage_percent"]),
+        "unpriced_tokens": int(overview["unpriced_tokens"]),
+        "agents": analytics["breakdowns"]["agents"],
+        "models": analytics["breakdowns"]["models"],
+        "providers": analytics["breakdowns"]["providers"],
+    }
+
+
 def _csv_value(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat()

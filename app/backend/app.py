@@ -823,6 +823,7 @@ from mongo_table_connecters.usage_analytics import (
     get_usage_analytics,
     usage_cost_csv,
     usage_cost_xlsx,
+    workspace_run_usage,
 )
 from mongo_table_connecters.usage_pricing import (
     create_price_profile,
@@ -1278,6 +1279,9 @@ def _usage_metadata(
         "agent_mode": _effective_agent_mode(agent_config),
         "workload": workload,
         "usage_event_id": str(context.get("usage_request_id") or ""),
+        "workspace_run_id": str(context.get("workspace_run_id") or ""),
+        "workflow_task_id": str(context.get("workflow_task_id") or ""),
+        "workflow_type": str(context.get("workflow_type") or ""),
     }
 
 
@@ -7592,7 +7596,7 @@ async def get_run_workspace_route(auth_claims: dict[str, Any], run_id: str):
             team_id=team_id,
             actor_id=actor_id,
         )
-        tasks, items, artifacts = await asyncio.gather(
+        tasks, items, artifacts, usage = await asyncio.gather(
             asyncio.to_thread(
                 list_run_workflow_tasks,
                 run_id,
@@ -7611,6 +7615,7 @@ async def get_run_workspace_route(auth_claims: dict[str, Any], run_id: str):
                 team_id=team_id,
                 actor_id=actor_id,
             ),
+            asyncio.to_thread(workspace_run_usage, run_id),
         )
         return jsonify(
             {
@@ -7621,6 +7626,7 @@ async def get_run_workspace_route(auth_claims: dict[str, Any], run_id: str):
                     for item in items
                 ],
                 "artifacts": [serialize_run_artifact(item) for item in artifacts],
+                "usage": usage,
             }
         )
     except (AccessControlError, RunWorkspaceError) as error:

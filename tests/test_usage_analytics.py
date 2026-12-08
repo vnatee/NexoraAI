@@ -10,6 +10,7 @@ from mongo_table_connecters.usage_analytics import (
     usage_cost_csv,
     usage_cost_xlsx,
     usage_report_pdf,
+    workspace_run_usage,
 )
 
 
@@ -120,6 +121,35 @@ def test_usage_report_pdf_generates_management_report_without_content():
 
     assert content.startswith(b"%PDF")
     assert len(content) > 1_000
+
+
+def test_workspace_run_usage_filters_by_run_and_returns_chargeable_dimensions(
+    monkeypatch,
+):
+    record = _llm_record()
+    record["metadata"]["workspace_run_id"] = "workspace-run-1"
+    queries = []
+
+    class Cursor(list):
+        def sort(self, *_args, **_kwargs):
+            return self
+
+    class Collection:
+        def find(self, query):
+            queries.append(query)
+            return Cursor([record])
+
+    monkeypatch.setattr(usage_module, "llm_collection", Collection())
+    monkeypatch.setattr(usage_module, "list_price_profiles", lambda: [])
+
+    result = workspace_run_usage("workspace-run-1")
+
+    assert queries == [{"metadata.workspace_run_id": "workspace-run-1"}]
+    assert result["model_calls"] == 1
+    assert result["total_tokens"] == 130
+    assert result["estimated_cost_usd"] == 0
+    assert result["pricing_coverage_percent"] == 0
+    assert result["agents"][0]["label"] == "Analyst"
 
 
 def test_aggregate_usage_filters_model_and_provider_without_mixing_calls():

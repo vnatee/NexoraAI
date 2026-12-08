@@ -1081,6 +1081,21 @@ export interface RunWorkspaceDetail {
     tasks: RunWorkflowTask[];
     data_items: RunDataItem[];
     artifacts: RunArtifact[];
+    usage: {
+        requests: number;
+        model_calls: number;
+        input_tokens: number;
+        output_tokens: number;
+        reasoning_tokens: number;
+        total_tokens: number;
+        estimated_cost_usd: number;
+        usage_coverage_percent: number;
+        pricing_coverage_percent: number;
+        unpriced_tokens: number;
+        agents: Array<Record<string, unknown>>;
+        models: Array<Record<string, unknown>>;
+        providers: Array<Record<string, unknown>>;
+    };
 }
 
 export type SimpleAPIResponse = {

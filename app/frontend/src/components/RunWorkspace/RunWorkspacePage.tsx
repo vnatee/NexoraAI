@@ -355,6 +355,28 @@ export function RunWorkspacePage({ team }: Props) {
                                 <LinearProgress variant="determinate" value={taskProgress(detail.tasks)} />
                             </Box>
 
+                            <Box>
+                                <Typography variant="subtitle1" fontWeight={600} gutterBottom>Run usage & estimated cost</Typography>
+                                <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(4, 1fr)" }, gap: 1 }}>
+                                    {[
+                                        ["Model calls", detail.usage.model_calls.toLocaleString()],
+                                        ["Total tokens", detail.usage.total_tokens.toLocaleString()],
+                                        ["Estimated cost", `$${detail.usage.estimated_cost_usd.toFixed(6)}`],
+                                        ["Pricing coverage", `${detail.usage.pricing_coverage_percent.toFixed(2)}%`]
+                                    ].map(([label, value]) => (
+                                        <Paper key={label} variant="outlined" sx={{ p: 1.25 }}>
+                                            <Typography variant="caption" color="text.secondary">{label}</Typography>
+                                            <Typography variant="body1" fontWeight={700}>{value}</Typography>
+                                        </Paper>
+                                    ))}
+                                </Box>
+                                {detail.usage.unpriced_tokens > 0 && (
+                                    <Typography variant="caption" color="warning.main">
+                                        {detail.usage.unpriced_tokens.toLocaleString()} tokens do not have a matching active price.
+                                    </Typography>
+                                )}
+                            </Box>
+
                             <Divider />
                             <Box>
                                 <Typography variant="subtitle1" fontWeight={600} gutterBottom>Workflow timeline</Typography>
