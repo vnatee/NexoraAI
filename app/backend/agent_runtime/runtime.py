@@ -51,6 +51,35 @@ If a returned count conflicts with a count stated by the user, retry with a broa
     knowledge_search_query: str | None = None
     mcp_execution_mode: Literal["auto", "required"] = "auto"
     chart_trigger_keywords: tuple[str, ...] = ()
+    image_data_urls: tuple[str, ...] = ()
+
+
+def _text_content(content: Any) -> str:
+    """Extract text only; image content is accepted only through validated attachments."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    values: list[str] = []
+    for item in content:
+        if isinstance(item, str):
+            values.append(item)
+        elif isinstance(item, dict) and item.get("type") in {"text", "input_text"}:
+            text = item.get("text")
+            if isinstance(text, str):
+                values.append(text)
+    return "\n".join(value for value in values if value)
+
+
+def _vision_content(text: str, image_data_urls: tuple[str, ...]) -> list[dict[str, Any]]:
+    blocks: list[dict[str, Any]] = [
+        {"type": "text", "text": text or "Analyze the attached image(s)."}
+    ]
+    blocks.extend(
+        {"type": "image_url", "image_url": {"url": data_url}}
+        for data_url in image_data_urls
+    )
+    return blocks
 
 
 def _query_requests_chart(query: str, trigger_keywords: tuple[str, ...]) -> bool:
@@ -127,7 +156,7 @@ class AgentRuntime:
             first_iteration = state.get("iterations", 0) == 0
             latest_user_query = next(
                 (
-                    str(message.content)
+                    _text_content(message.content)
                     for message in reversed(state["messages"])
                     if isinstance(message, HumanMessage)
                 ),
@@ -358,26 +387,45 @@ class AgentRuntime:
         if self.tools.audit:
             await self.tools.audit.emit(
                 "agent_run_started",
-                details={"message_count": len(messages)},
+                details={
+                    "message_count": len(messages),
+                    "image_count": len(self.config.image_data_urls),
+                },
             )
         graph_messages: list[BaseMessage] = [
             SystemMessage(content=self.config.system_prompt)
         ]
-        for message in messages:
+        latest_user_index = next(
+            (
+                index
+                for index in range(len(messages) - 1, -1, -1)
+                if messages[index].get("role") == "user"
+            ),
+            -1,
+        )
+        for index, message in enumerate(messages):
             role = message.get("role")
-            content = message.get("content") or ""
+            content = _text_content(message.get("content"))
             if role == "assistant":
                 graph_messages.append(AIMessage(content=content))
             elif role == "system":
                 graph_messages.append(SystemMessage(content=content))
             else:
-                graph_messages.append(HumanMessage(content=content))
+                graph_messages.append(
+                    HumanMessage(
+                        content=(
+                            _vision_content(content, self.config.image_data_urls)
+                            if index == latest_user_index and self.config.image_data_urls
+                            else content
+                        )
+                    )
+                )
         if self.config.knowledge_search_mode == "always" and self.tools.has(
             "search_knowledge"
         ):
             latest_query = next(
                 (
-                    str(message.get("content") or "")
+                    _text_content(message.get("content"))
                     for message in reversed(messages)
                     if message.get("role") == "user"
                 ),

@@ -238,7 +238,8 @@ async def test_agent_config_enforces_knowledge_mode_boundaries():
         organization=None,
     )
     quart_app.config[app.CONFIG_LLM_PROFILES] = {
-        "system": LLMProfile("system", "System", settings, supports_tools=True, supports_vision=False)
+        "system": LLMProfile("system", "System", settings, supports_tools=True, supports_vision=False),
+        "vision": LLMProfile("vision", "Vision", settings, supports_tools=True, supports_vision=True),
     }
     base_config = {"llm_profile_id": "system", "agent_mode": "knowledge", "tool_settings": {}}
 
@@ -255,6 +256,16 @@ async def test_agent_config_enforces_knowledge_mode_boundaries():
         assert normalized["tool_settings"]["subagent_ids"] == []
         with pytest.raises(ValueError, match="Supports image"):
             app._validate_agent_model_config({**base_config, "image_input_enabled": True})
+        agentic_vision = app._validate_agent_model_config(
+            {
+                **base_config,
+                "llm_profile_id": "vision",
+                "agent_mode": "agentic",
+                "image_input_enabled": True,
+            }
+        )
+        assert agentic_vision["agent_mode"] == "agentic"
+        assert agentic_vision["image_input_enabled"] is True
         with pytest.raises(ValueError, match="document_attachments_enabled must be a boolean"):
             app._validate_agent_model_config({**base_config, "document_attachments_enabled": "false"})
         with pytest.raises(ValueError, match="runtime fields are no longer supported"):

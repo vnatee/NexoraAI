@@ -878,8 +878,6 @@ def _validate_agent_model_config(config: object) -> dict[str, Any]:
     image_input_enabled = config.get("image_input_enabled") is True
     if image_input_enabled and not profiles[profile_id].supports_vision:
         raise ValueError("Image input requires an LLM profile with Supports image / vision input enabled")
-    if image_input_enabled and agent_mode == AGENTIC_MODE:
-        raise ValueError("Image input is not yet supported by Agentic mode")
     knowledge_scope_mode = str(
         config.get("knowledge_scope_mode") or "user_selectable"
     ).strip().lower()
@@ -2810,7 +2808,6 @@ def _apply_inline_image_attachments(
     *,
     vision_enabled: bool,
     vision_available: bool,
-    use_agentic_mode: bool = False,
     select_vision_from_attachments: bool = False,
 ) -> None:
     overrides = context.setdefault("overrides", {})
@@ -2820,8 +2817,6 @@ def _apply_inline_image_attachments(
         if select_vision_from_attachments:
             overrides["use_gpt4v"] = False
         return
-    if use_agentic_mode:
-        raise ChatAttachmentError("Image attachments are not yet supported by Agentic mode")
     if not vision_enabled:
         raise ChatAttachmentError("Image input is disabled for this agent")
     if not context.get("overrides", {}).get("_llm_supports_vision", False):
@@ -4577,7 +4572,6 @@ async def chat_stream(auth_claims: dict[str, Any]):
             context,
             vision_enabled=overrides.get("_agent_image_input_enabled", False),
             vision_available=CONFIG_CHAT_VISION_APPROACH in current_app.config,
-            use_agentic_mode=use_agentic_mode,
             select_vision_from_attachments=bool(agent_id),
         )
         await _apply_temporary_attachment_retrieval(request_json, context, auth_claims)
@@ -14076,7 +14070,6 @@ async def run_agent_playground(
             context,
             vision_enabled=context["overrides"].get("_agent_image_input_enabled", False),
             vision_available=CONFIG_CHAT_VISION_APPROACH in current_app.config,
-            use_agentic_mode=agent_mode == AGENTIC_MODE,
             select_vision_from_attachments=True,
         )
         await _apply_temporary_attachment_retrieval(

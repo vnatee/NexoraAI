@@ -9,7 +9,7 @@ from agent_runtime.adapters.mcp import load_mcp_servers
 from agent_runtime.adapters.rag import register_rag_tool
 from agent_runtime.adapters.subagent import SubagentSpec, register_subagent_tools
 from agent_runtime.charting import register_chart_tool
-from agent_runtime.factory import _effective_mcp_allowed_tools
+from agent_runtime.factory import _effective_mcp_allowed_tools, _subagent_overrides
 from agent_runtime.runtime import AgentRuntime, AgentRuntimeConfig
 from agent_runtime.tools import ToolRegistry, ToolRuntimeContext, ToolSpec
 from approaches.approach import Document
@@ -116,6 +116,19 @@ def test_agent_mcp_allowlist_cannot_expand_admin_allowlist():
     assert _effective_mcp_allowed_tools(("search_logs",), ()) == ("search_logs",)
 
 
+def test_subagent_overrides_do_not_disclose_parent_images():
+    parent = {
+        "_image_attachments": ("data:image/png;base64,parent",),
+        "_llm_profile_id": "vision",
+    }
+
+    child = _subagent_overrides(parent)
+
+    assert "_image_attachments" not in child
+    assert child["_llm_profile_id"] == "vision"
+    assert parent["_image_attachments"] == ("data:image/png;base64,parent",)
+
+
 @pytest.mark.asyncio
 async def test_langgraph_runtime_executes_registered_tool():
     registry = ToolRegistry(
@@ -182,6 +195,88 @@ async def test_langgraph_runtime_executes_registered_tool():
         for message in second_messages
     )
     assert result["artifacts"] == {}
+
+
+@pytest.mark.asyncio
+async def test_agentic_vision_remains_available_across_tool_iterations():
+    image_data_url = "data:image/png;base64,iVBORw0KGgo="
+    registry = ToolRegistry(
+        ToolRuntimeContext(agent_id="agent-vision", auth_claims={"oid": "user-1"})
+    )
+    handler = AsyncMock(return_value={"status": "available"})
+    registry.register(
+        ToolSpec(
+            name="lookup_item",
+            description="Look up an item identified in the image",
+            input_schema={
+                "type": "object",
+                "properties": {"item": {"type": "string"}},
+                "required": ["item"],
+            },
+            handler=handler,
+        )
+    )
+    model = AsyncMock(
+        side_effect=[
+            completion(
+                tool_calls=[
+                    {
+                        "id": "call-vision",
+                        "type": "function",
+                        "function": {
+                            "name": "lookup_item",
+                            "arguments": '{"item": "P-100"}',
+                        },
+                    }
+                ]
+            ),
+            completion(content="The pictured item P-100 is available."),
+        ]
+    )
+
+    result = await AgentRuntime(
+        model,
+        registry,
+        AgentRuntimeConfig(image_data_urls=(image_data_url,)),
+    ).run([{"role": "user", "content": "Identify this item, then check it."}])
+
+    assert result["content"] == "The pictured item P-100 is available."
+    assert handler.await_args.args[0] == {"item": "P-100"}
+    for call in model.await_args_list:
+        user_message = next(
+            message for message in call.args[0] if message.get("role") == "user"
+        )
+        assert user_message["content"] == [
+            {"type": "text", "text": "Identify this item, then check it."},
+            {"type": "image_url", "image_url": {"url": image_data_url}},
+        ]
+
+
+@pytest.mark.asyncio
+async def test_agentic_vision_rejects_unvalidated_inline_image_blocks():
+    attacker_image = "data:image/png;base64,unvalidated"
+    model = AsyncMock(return_value=completion(content="Done"))
+    registry = ToolRegistry(
+        ToolRuntimeContext(agent_id="agent-vision", auth_claims={"oid": "user-1"})
+    )
+
+    await AgentRuntime(model, registry).run(
+        [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Describe the validated input."},
+                    {"type": "image_url", "image_url": {"url": attacker_image}},
+                ],
+            }
+        ]
+    )
+
+    user_message = next(
+        message for message in model.await_args.args[0] if message.get("role") == "user"
+    )
+    assert user_message["content"] == "Describe the validated input."
+    assert attacker_image not in str(model.await_args.args[0])
 
 
 @pytest.mark.asyncio

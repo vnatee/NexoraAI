@@ -1478,7 +1478,7 @@ export function AgentDialog({
                                     value={config.agent_mode ?? "knowledge"}
                                     onChange={e => {
                                         const agentMode = e.target.value as "knowledge" | "agentic";
-                                        setConfig({ ...config, agent_mode: agentMode, image_input_enabled: agentMode === "agentic" ? false : config.image_input_enabled });
+                                        setConfig({ ...config, agent_mode: agentMode });
                                     }}
                                     helperText="Knowledge is focused on RAG and citations. Agentic adds integrations, MCP, sub-agents and multi-step execution."
                                 >
@@ -1580,7 +1580,6 @@ export function AgentDialog({
                                                     checked={config.image_input_enabled === true}
                                                     disabled={
                                                         isFieldDisabled ||
-                                                        config.agent_mode === "agentic" ||
                                                         !llmProfiles.find(profile => profile.id === (config.llm_profile_id ?? "system"))?.supportsVision
                                                     }
                                                     onChange={event => setConfig({ ...config, image_input_enabled: event.target.checked })}
@@ -1589,7 +1588,7 @@ export function AgentDialog({
                                             label="Enable image input"
                                         />
                                         <Typography variant="caption" color="text.secondary">
-                                            Requires a tested Vision-capable LLM profile and Knowledge mode.
+                                            Requires a tested Vision-capable LLM profile. Available in Knowledge and Agentic modes.
                                         </Typography>
                                         <FormControlLabel
                                             control={

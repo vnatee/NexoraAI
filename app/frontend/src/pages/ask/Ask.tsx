@@ -96,7 +96,6 @@ export function Component(): JSX.Element {
     const [showGPT4VOptions, setShowGPT4VOptions] = useState<boolean>(false);
     const [chatDocumentAttachmentsEnabled, setChatDocumentAttachmentsEnabled] = useState(false);
     const [lastDocumentAttachments, setLastDocumentAttachments] = useState<ChatDocumentAttachment[]>([]);
-    const [agentModePolicy, setAgentModePolicy] = useState<"knowledge" | "agentic" | "per_agent">("per_agent");
     const [llmProfiles, setLlmProfiles] = useState<LLMProfile[]>([]);
     const [showSemanticRankerOption, setShowSemanticRankerOption] = useState<boolean>(false);
     const [showQueryRewritingOption, setShowQueryRewritingOption] = useState<boolean>(false);
@@ -166,17 +165,22 @@ export function Component(): JSX.Element {
     const [userData, setUserData] = useState<User | null>(null);
     const [sysPers, setSysPers] = useState<string[] | null>(null);
     const [fixedPrompts, setFixedPrompts] = useState<any>(null);
-    const usesAgenticMode =
-        agentModePolicy === "agentic" || (agentModePolicy === "per_agent" && selectedAgent?.config?.agent_mode === "agentic");
     const selectedLlmProfileId = selectedAgent?.config?.llm_profile_id || "system";
     const selectedLlmProfile = llmProfiles.find(profile => profile.id === selectedLlmProfileId);
     const modelSupportsVision = selectedLlmProfile?.supportsVision ?? (selectedLlmProfileId === "system" && showGPT4VOptions);
     const imageInputEnabled = selectedAgent?.config?.image_input_enabled === true;
     const documentAttachmentsEnabled = selectedAgent?.config?.document_attachments_enabled !== false;
-    const visionAvailable = imageInputEnabled && modelSupportsVision && !usesAgenticMode;
     const documentsAvailable = documentAttachmentsEnabled && chatDocumentAttachmentsEnabled;
     const showAttachmentButton = imageInputEnabled || documentAttachmentsEnabled;
     const selectedLlmProfileLabel = selectedLlmProfile?.label ?? (selectedLlmProfileId === "system" ? "System default" : selectedLlmProfileId);
+    const visionAvailable = imageInputEnabled && modelSupportsVision;
+    const visionDisabledReason = !imageInputEnabled
+        ? "Image input is disabled in Agent Management."
+        : !selectedLlmProfile && selectedLlmProfileId !== "system"
+        ? `Agent ${selectedAgent?.agent_name ?? "selected"} references unavailable LLM profile ${selectedLlmProfileId}. Re-select its model in Agent Management.`
+        : !modelSupportsVision
+        ? `${selectedAgent?.agent_name ?? "The selected agent"} uses ${selectedLlmProfileLabel}, which is not marked as vision-capable. Select the tested Vision model in Agent Management.`
+        : undefined;
     const selectedDataGroupNames = selectedDataGroupIds
         .map(groupId => dataGroups.find(group => group._id === groupId)?.name)
         .filter((name): name is string => Boolean(name));
@@ -185,15 +189,6 @@ export function Component(): JSX.Element {
     const filteredDataGroups = dataGroups.filter(group =>
         group.name.toLowerCase().includes(groupKeyword.trim().toLowerCase())
     );
-    const visionDisabledReason = !imageInputEnabled
-        ? "Image input is disabled in Agent Management."
-        : !selectedLlmProfile && selectedLlmProfileId !== "system"
-        ? `Agent ${selectedAgent?.agent_name ?? "selected"} references unavailable LLM profile ${selectedLlmProfileId}. Re-select its model in Agent Management.`
-        : !modelSupportsVision
-        ? `${selectedAgent?.agent_name ?? "The selected agent"} uses ${selectedLlmProfileLabel}, which is not marked as vision-capable. Select the tested Vision model in Agent Management.`
-        : usesAgenticMode
-          ? "Vision attachments are not supported by Agentic mode yet."
-          : undefined;
     const attachmentDisabledReason = documentAttachmentsEnabled && !chatDocumentAttachmentsEnabled
         ? "Document attachment storage is not configured for this deployment."
         : visionDisabledReason;
@@ -203,7 +198,6 @@ export function Component(): JSX.Element {
         configApi().then(config => {
             setShowGPT4VOptions(config.showGPT4VOptions);
             setChatDocumentAttachmentsEnabled(config.chatDocumentAttachmentsEnabled);
-            setAgentModePolicy(config.agentModePolicy ?? "per_agent");
             setLlmProfiles(config.llmProfiles ?? []);
             setUseSemanticRanker(config.showSemanticRankerOption);
             setShowSemanticRankerOption(config.showSemanticRankerOption);
@@ -237,7 +231,6 @@ export function Component(): JSX.Element {
                 setLlmProfiles(config.llmProfiles ?? []);
                 setShowGPT4VOptions(config.showGPT4VOptions);
                 setChatDocumentAttachmentsEnabled(config.chatDocumentAttachmentsEnabled);
-                setAgentModePolicy(config.agentModePolicy ?? "per_agent");
             });
         };
         window.addEventListener("nexora:llm-profiles-changed", refreshCapabilities);

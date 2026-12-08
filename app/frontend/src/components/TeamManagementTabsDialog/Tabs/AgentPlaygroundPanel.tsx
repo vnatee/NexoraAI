@@ -97,24 +97,20 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, disabled
 
     const isDraft = agent?.lifecycle_status === "draft";
     const isAgentManagedKnowledge = agent?.config?.knowledge_scope_mode === "agent_managed";
-    const usesAgenticMode = appConfig?.agentModePolicy === "agentic"
-        || (appConfig?.agentModePolicy === "per_agent" && agent?.config?.agent_mode === "agentic");
     const selectedProfileId = agent?.config?.llm_profile_id ?? "system";
     const selectedProfile = appConfig?.llmProfiles.find(profile => profile.id === selectedProfileId);
     const modelSupportsVision = selectedProfile?.supportsVision
         ?? (selectedProfileId === "system" && appConfig?.showGPT4VOptions === true);
     const imageInputEnabled = agent?.config?.image_input_enabled === true;
     const documentInputEnabled = agent?.config?.document_attachments_enabled !== false;
-    const imagesAvailable = imageInputEnabled && modelSupportsVision && !usesAgenticMode;
+    const imagesAvailable = imageInputEnabled && modelSupportsVision;
     const documentsAvailable = documentInputEnabled && appConfig?.chatDocumentAttachmentsEnabled === true;
     const showAttachmentButton = imageInputEnabled || documentInputEnabled;
     const imageDisabledReason = !imageInputEnabled
         ? "Image input is disabled in Agent configuration."
         : !modelSupportsVision
           ? "The selected LLM Profile is not marked as vision-capable."
-          : usesAgenticMode
-            ? "Image attachments are not supported by Agentic mode yet."
-            : undefined;
+          : undefined;
     const attachmentDisabledReason = documentInputEnabled && !appConfig?.chatDocumentAttachmentsEnabled
         ? "Private document attachment storage is not configured for this deployment."
         : imageDisabledReason;
@@ -187,14 +183,14 @@ export function AgentPlaygroundPanel({ agent, teamId, disabled = false, disabled
                 id: "image_input",
                 label: "Images",
                 available: imagesAvailable,
-                unavailableReason: usesAgenticMode ? "not supported in Agentic mode" : "model does not support vision"
+                unavailableReason: "model does not support vision"
             });
         }
         if ((agent?.config?.audio_profile_id ?? "disabled") !== "disabled") {
             values.push({ id: "audio_input", label: "Audio", available: true });
         }
         return values;
-    }, [agent?.config?.audio_profile_id, agent?.config?.document_attachments_enabled, agent?.config?.image_input_enabled, appConfig?.chatDocumentAttachmentsEnabled, imagesAvailable, usesAgenticMode]);
+    }, [agent?.config?.audio_profile_id, agent?.config?.document_attachments_enabled, agent?.config?.image_input_enabled, appConfig?.chatDocumentAttachmentsEnabled, imagesAvailable]);
 
     const availableIntegrations = useMemo(() => {
         const settings = agent?.config?.tool_settings;

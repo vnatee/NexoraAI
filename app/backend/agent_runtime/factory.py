@@ -68,6 +68,14 @@ def _mcp_connection_matches_team(
     return not connection_team_id or connection_team_id == str(team_id or "")
 
 
+def _subagent_overrides(overrides: dict[str, Any]) -> dict[str, Any]:
+    child_overrides = dict(overrides)
+    # Parent images remain request-local and are not disclosed to a sub-agent
+    # unless a future explicit delegation contract allows it.
+    child_overrides.pop("_image_attachments", None)
+    return child_overrides
+
+
 async def create_agent_runtime(
     *,
     agent_id: str,
@@ -329,7 +337,7 @@ async def create_agent_runtime(
             if not is_active_agent(child):
                 raise ValueError("Selected sub-agent is unavailable")
             child_run_id = str(uuid.uuid4())
-            child_overrides = dict(overrides)
+            child_overrides = _subagent_overrides(overrides)
             child_profile_id = (child.get("config") or {}).get(
                 "llm_profile_id"
             ) or "system"
@@ -492,6 +500,11 @@ When the answer contains executable code, shell or PowerShell commands, SQL quer
             )
             if chart_binding
             else (),
+            image_data_urls=tuple(
+                str(item)
+                for item in (overrides.get("_image_attachments") or [])
+                if isinstance(item, str)
+            ),
         ),
     )
 
