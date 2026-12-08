@@ -221,6 +221,7 @@ from mongo_table_connecters.evidence_matrix_jobs import (
     serialize_evidence_matrix_job,
     update_evidence_matrix_job_progress,
 )
+from mongo_table_connecters.run_workspace import ensure_run_workspace_indexes
 from mongo_table_connecters.agent_invocation_keys import (
     ACCESS_TYPE_EXTERNAL,
     ACCESS_TYPE_INTERNAL,
@@ -16799,6 +16800,7 @@ async def setup_clients():
         ensure_agent_invocation_key_indexes()
         ensure_agent_invocation_job_indexes()
         ensure_evidence_matrix_job_indexes()
+        ensure_run_workspace_indexes()
         ensure_knowledge_metadata_profile_indexes()
         ensure_user_mail_account_indexes()
         ensure_audio_profile_indexes()
