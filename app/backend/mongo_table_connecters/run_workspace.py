@@ -31,7 +31,6 @@ from core.run_workspace import (
 )
 from mongo_table_connecters.mongo_connector import get_database
 
-
 database = get_database()
 runs = database["workflow_runs"]
 data_items = database["run_data_items"]
@@ -325,6 +324,32 @@ def add_run_data_item(
         "expires_at": run.get("expires_at"),
     }
     data_items.insert_one(document)
+    return document
+
+
+def get_run_data_item(
+    item_id: str,
+    *,
+    run_id: str,
+    team_id: str,
+    actor_id: str = "",
+    agent_id: str = "",
+) -> dict[str, Any]:
+    run = get_workspace_run(
+        run_id,
+        team_id=team_id,
+        actor_id=actor_id,
+        agent_id=agent_id,
+    )
+    document = data_items.find_one(
+        {
+            "_id": required_identifier(item_id, "item_id"),
+            "run_id": run["_id"],
+            "team_id": run["team_id"],
+        }
+    )
+    if document is None:
+        raise RunWorkspaceError("Structured data was not found", status_code=404)
     return document
 
 

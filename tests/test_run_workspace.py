@@ -5,9 +5,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from core.run_workspace import RunWorkspaceError, canonical_json, validate_transition
-from mongo_table_connecters import run_workspace
-
+from core.run_workspace import (
+    RunWorkspaceError,
+    canonical_json,
+    validate_payload_against_schema,
+    validate_schema_definition,
+    validate_transition,
+)
+from mongo_table_connecters import run_data_schemas, run_workspace
 
 NOW = datetime(2026, 12, 8, 3, 0, tzinfo=timezone.utc)
 
@@ -79,8 +84,12 @@ def workspace(monkeypatch):
         "runs": _Collection(),
         "data_items": _Collection(),
         "artifacts": _Collection(),
+        "schemas": _Collection(),
     }
     for name, collection in collections.items():
+        if name == "schemas":
+            monkeypatch.setattr(run_data_schemas, name, collection)
+            continue
         monkeypatch.setattr(run_workspace, name, collection)
     return collections
 
@@ -277,11 +286,253 @@ def test_only_approved_runs_can_retain_data_and_artifacts(workspace):
 
 def test_indexes_cover_acl_lifecycle_idempotency_and_ttl(workspace):
     run_workspace.ensure_run_workspace_indexes()
+    run_data_schemas.ensure_run_data_schema_indexes()
 
     assert len(workspace["runs"].indexes) == 4
     assert len(workspace["data_items"].indexes) == 3
     assert len(workspace["artifacts"].indexes) == 2
+    assert len(workspace["schemas"].indexes) == 2
     assert any(
         kwargs.get("expireAfterSeconds") == 0
         for _args, kwargs in workspace["runs"].indexes
     )
+
+
+def _observation_schema():
+    return {
+        "type": "object",
+        "title": "Observation",
+        "properties": {
+            "symbol": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20,
+                "pattern": "^[A-Z0-9.-]+$",
+            },
+            "value": {"type": "number", "minimum": 0},
+            "observed_at": {"type": "string", "format": "date-time"},
+            "source_uri": {"type": "string", "format": "uri"},
+        },
+        "required": ["symbol", "value", "observed_at"],
+        "additionalProperties": False,
+    }
+
+
+def test_bounded_schema_contract_rejects_unsafe_or_ambiguous_definitions():
+    assert validate_schema_definition(_observation_schema())["type"] == "object"
+
+    with pytest.raises(RunWorkspaceError, match="unsupported keyword"):
+        validate_schema_definition({"type": "object", "$ref": "https://example/schema"})
+    with pytest.raises(RunWorkspaceError, match="must match the schema type"):
+        validate_schema_definition({"type": "integer", "enum": [True]})
+    with pytest.raises(RunWorkspaceError, match="must be unique"):
+        validate_schema_definition({"type": "string", "enum": ["a", "a"]})
+    with pytest.raises(RunWorkspaceError, match="Schema format"):
+        validate_schema_definition({"type": "string", "format": ["date-time"]})
+    with pytest.raises(RunWorkspaceError, match="finite number"):
+        validate_schema_definition({"type": "number", "maximum": 10**1000})
+
+
+def test_payload_validation_checks_shape_ranges_and_timezone():
+    definition = _observation_schema()
+    validate_payload_against_schema(
+        {
+            "symbol": "SET50",
+            "value": 842.31,
+            "observed_at": "2026-12-08T10:00:00+07:00",
+            "source_uri": "https://example.test/feed/SET50",
+        },
+        definition,
+    )
+
+    with pytest.raises(RunWorkspaceError, match="unknown property"):
+        validate_payload_against_schema(
+            {
+                "symbol": "SET50",
+                "value": 842.31,
+                "observed_at": "2026-12-08T10:00:00+07:00",
+                "unreviewed": True,
+            },
+            definition,
+        )
+    with pytest.raises(RunWorkspaceError, match="date-time"):
+        validate_payload_against_schema(
+            {
+                "symbol": "SET50",
+                "value": 842.31,
+                "observed_at": "2026-12-08T10:00:00",
+            },
+            definition,
+        )
+
+
+def test_schema_registry_lifecycle_is_versioned_and_team_scoped(workspace):
+    definition = _observation_schema()
+    draft = run_data_schemas.create_run_data_schema(
+        scope="team",
+        team_id="team-1",
+        schema_id_value="market.observation",
+        version=1,
+        definition=definition,
+        actor_id="owner-1",
+        at=NOW,
+    )
+    definition["title"] = "Changed outside the registry"
+    assert draft["definition"]["title"] == "Observation"
+    assert draft["status"] == "draft"
+
+    with pytest.raises(RunWorkspaceError, match="No active schema"):
+        run_data_schemas.get_active_run_data_schema(
+            team_id="team-1",
+            schema_id_value="market.observation",
+            version=1,
+        )
+
+    active = run_data_schemas.activate_run_data_schema(
+        scope="team",
+        team_id="team-1",
+        schema_id_value="market.observation",
+        version=1,
+        actor_id="owner-1",
+        at=NOW + timedelta(seconds=1),
+    )
+    assert active["status"] == "active"
+    assert run_data_schemas.get_active_run_data_schema(
+        team_id="team-1",
+        schema_id_value="market.observation",
+        version=1,
+    )["_id"] == draft["_id"]
+
+    retired = run_data_schemas.retire_run_data_schema(
+        scope="team",
+        team_id="team-1",
+        schema_id_value="market.observation",
+        version=1,
+        actor_id="owner-1",
+        at=NOW + timedelta(seconds=2),
+    )
+    assert retired["status"] == "retired"
+    with pytest.raises(RunWorkspaceError, match="Only a draft"):
+        run_data_schemas.activate_run_data_schema(
+            scope="team",
+            team_id="team-1",
+            schema_id_value="market.observation",
+            version=1,
+            actor_id="owner-1",
+        )
+
+
+def test_system_schema_requires_explicit_admin_boundary_and_falls_back(workspace):
+    with pytest.raises(RunWorkspaceError, match="System Administrator") as denied:
+        run_data_schemas.create_run_data_schema(
+            scope="system",
+            schema_id_value="common.observation",
+            version=1,
+            definition=_observation_schema(),
+            actor_id="owner-1",
+        )
+    assert denied.value.status_code == 403
+
+    run_data_schemas.create_run_data_schema(
+        scope="system",
+        schema_id_value="common.observation",
+        version=1,
+        definition=_observation_schema(),
+        actor_id="system-admin",
+        allow_system_scope=True,
+        at=NOW,
+    )
+    run_data_schemas.activate_run_data_schema(
+        scope="system",
+        schema_id_value="common.observation",
+        version=1,
+        actor_id="system-admin",
+        allow_system_scope=True,
+        at=NOW,
+    )
+
+    resolved = run_data_schemas.get_active_run_data_schema(
+        team_id="team-2",
+        schema_id_value="common.observation",
+        version=1,
+    )
+    assert resolved["scope"] == "system"
+    assert resolved["team_id"] == ""
+
+
+def test_active_schema_controls_staged_item_validation(workspace):
+    run_data_schemas.create_run_data_schema(
+        scope="team",
+        team_id="team-1",
+        schema_id_value="market.observation",
+        version=1,
+        definition=_observation_schema(),
+        actor_id="owner-1",
+        at=NOW,
+    )
+    run_data_schemas.activate_run_data_schema(
+        scope="team",
+        team_id="team-1",
+        schema_id_value="market.observation",
+        version=1,
+        actor_id="owner-1",
+        at=NOW,
+    )
+    run, _created = _create_run()
+    valid_item = run_workspace.add_run_data_item(
+        run["_id"],
+        team_id="team-1",
+        agent_id="agent-1",
+        item_type="market_observation",
+        schema_id_value="market.observation",
+        schema_version_value=1,
+        payload={
+            "symbol": "SET50",
+            "value": 842.31,
+            "observed_at": "2026-12-08T10:00:00+07:00",
+        },
+        at=NOW,
+    )
+    validated = run_data_schemas.validate_run_data_item(
+        valid_item["_id"],
+        run_id=run["_id"],
+        team_id="team-1",
+        agent_id="agent-1",
+        at=NOW,
+    )
+    assert validated["status"] == "validated"
+    assert validated["validation_code"] == "schema_validation_passed"
+
+    invalid_item = run_workspace.add_run_data_item(
+        run["_id"],
+        team_id="team-1",
+        agent_id="agent-1",
+        item_type="market_observation",
+        schema_id_value="market.observation",
+        schema_version_value=1,
+        payload={
+            "symbol": "set 50",
+            "value": -1,
+            "observed_at": "2026-12-08T10:00:00+07:00",
+        },
+        at=NOW,
+    )
+    with pytest.raises(RunWorkspaceError, match="pattern mismatch"):
+        run_data_schemas.validate_run_data_item(
+            invalid_item["_id"],
+            run_id=run["_id"],
+            team_id="team-1",
+            agent_id="agent-1",
+            at=NOW,
+        )
+    rejected = workspace["data_items"].documents[invalid_item["_id"]]
+    assert rejected["status"] == "rejected"
+    assert rejected["validation_code"] == "schema_validation_failed"
+
+    with pytest.raises(RunWorkspaceError, match="denied"):
+        run_data_schemas.validate_run_data_item(
+            invalid_item["_id"],
+            run_id=run["_id"],
+            team_id="team-1",
+            actor_id="other-user",
+        )
