@@ -609,7 +609,7 @@ export function RunWorkspacePage({ team }: Props) {
                 <DialogContent>
                     <Stack spacing={2} sx={{ pt: 1 }}>
                         <Typography variant="body2" color="text.secondary">
-                            Approval retains the Run data and artifacts. Rejection returns the Run for correction and requires a reason.
+                            Approval retains the Run data and artifacts. Rejection records a required reason; correct the source, Agent or configuration, then start a new Run.
                         </Typography>
                         <TextField
                             label={reviewAction === "reject" ? "Rejection reason" : "Review comment"}
