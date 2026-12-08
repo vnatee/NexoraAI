@@ -95,20 +95,22 @@ export function RunWorkspacePage({ team }: Props) {
     const [briefEditorAgentId, setBriefEditorAgentId] = useState("");
 
     const loadDetail = useCallback(
-        async (runId: string) => {
+        async (runId: string, silent = false) => {
             if (!runId) {
                 setDetail(null);
                 return;
             }
-            setDetailLoading(true);
+            if (!silent) setDetailLoading(true);
             setError("");
             try {
                 const token = await getToken(instance);
-                setDetail(await getRunWorkspaceApi(runId, team._id, token ?? ""));
+                const nextDetail = await getRunWorkspaceApi(runId, team._id, token ?? "");
+                setDetail(nextDetail);
+                setRuns(current => current.map(run => run.id === nextDetail.run.id ? nextDetail.run : run));
             } catch (value) {
                 setError(value instanceof Error ? value.message : "Failed to load Run Workspace");
             } finally {
-                setDetailLoading(false);
+                if (!silent) setDetailLoading(false);
             }
         },
         [instance, team._id]
@@ -136,6 +138,21 @@ export function RunWorkspacePage({ team }: Props) {
     useEffect(() => {
         void loadRuns();
     }, [team._id, status]);
+
+    useEffect(() => {
+        if (
+            !selectedRunId
+            || !detail
+            || detail.run.id !== selectedRunId
+            || !["created", "collecting", "validating", "processing"].includes(detail.run.status)
+        ) {
+            return;
+        }
+        const timer = window.setInterval(() => {
+            void loadDetail(selectedRunId, true);
+        }, 3000);
+        return () => window.clearInterval(timer);
+    }, [detail, loadDetail, selectedRunId]);
 
     useEffect(() => {
         const loadAgents = async () => {
@@ -330,6 +347,9 @@ export function RunWorkspacePage({ team }: Props) {
                     <Typography variant="h6">Run Workspace</Typography>
                     <Typography variant="body2" color="text.secondary">
                         Track durable workflow progress, validated data, evidence, review and outputs for {team.name}.
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                        Active Runs update automatically every three seconds.
                     </Typography>
                 </Box>
                 <Stack direction="row" spacing={1}>
