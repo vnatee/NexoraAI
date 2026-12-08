@@ -33,6 +33,10 @@ def ensure_usage_event_indexes() -> None:
         ],
         name="usage_route_mode_period",
     )
+    usage_collection.create_index(
+        [("metadata.workspace_run_id", 1), ("create_at", -1)],
+        name="usage_workspace_run_period",
+    )
     usage_collection.create_index("model_calls.call_id", name="usage_model_call_id")
 
 def is_citation_valid(citation_candidate: str) -> bool:
@@ -338,6 +342,9 @@ def insert_user_usage(
             "request_mode": str(metadata.get("workload") or mode or "chat")[:20],
             "workload": str(metadata.get("workload") or mode or "chat")[:20],
             "usage_event_id": usage_event_id,
+            "workspace_run_id": str(metadata.get("workspace_run_id") or "")[:100],
+            "workflow_task_id": str(metadata.get("workflow_task_id") or "")[:100],
+            "workflow_type": str(metadata.get("workflow_type") or "")[:100],
         },
     }
     result = usage_collection.update_one(

@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from core import run_workflow_handlers
+from core.run_workflow_handlers import RunWorkflowTaskHandlers
+from core.run_workflow_templates import (
+    BUILTIN_SCHEMAS,
+    intelligence_brief_task_plan,
+)
 from core.run_workflow_worker import (
     DurableRunWorkflowWorker,
     WorkflowTaskResult,
     start_run_workflow,
 )
-from core.run_workspace import RunWorkspaceError
+from core.run_workspace import RunWorkspaceError, validate_payload_against_schema
 from mongo_table_connecters import run_workflow_tasks, run_workspace
 
 NOW = datetime(2026, 12, 8, 7, 0, tzinfo=timezone.utc)
@@ -250,6 +257,159 @@ async def test_durable_worker_advances_phases_and_preserves_safe_outputs(workflo
 
 
 @pytest.mark.asyncio
+async def test_intelligence_brief_plan_runs_end_to_end_with_validated_handoffs(
+    workflow, monkeypatch
+):
+    runs, _tasks = workflow
+    run = _create_run()
+    items: dict[str, dict] = {
+        "request-1": {
+            "_id": "request-1",
+            "run_id": run["_id"],
+            "team_id": "team-1",
+            "item_type": "workflow_request",
+            "status": "validated",
+            "schema_id": "insightsphere.workflow_request",
+            "schema_version": 1,
+            "payload": {"objective": "Prepare a grounded daily brief"},
+        }
+    }
+    artifacts: dict[str, dict] = {}
+
+    monkeypatch.setattr(
+        run_workflow_handlers,
+        "list_run_workflow_tasks_internal",
+        run_workflow_tasks.list_run_workflow_tasks_internal,
+    )
+
+    def get_item(item_id, **_kwargs):
+        return deepcopy(items[item_id])
+
+    def get_item_by_task(task_id, **_kwargs):
+        return next(
+            (
+                deepcopy(item)
+                for item in items.values()
+                if (item.get("source") or {}).get("workflow_task_id") == task_id
+            ),
+            None,
+        )
+
+    def add_item(_run_id, **kwargs):
+        item_id = f"item-{len(items)}"
+        item = {
+            "_id": item_id,
+            "run_id": run["_id"],
+            "team_id": "team-1",
+            "item_type": kwargs["item_type"],
+            "status": "staged",
+            "schema_id": kwargs["schema_id_value"],
+            "schema_version": kwargs["schema_version_value"],
+            "payload": deepcopy(kwargs["payload"]),
+            "source": deepcopy(kwargs["source"]),
+            "lineage_item_ids": list(kwargs["lineage_item_ids"]),
+        }
+        items[item_id] = item
+        return deepcopy(item)
+
+    def validate_item(item_id, **_kwargs):
+        definition = BUILTIN_SCHEMAS[items[item_id]["schema_id"]]
+        validate_payload_against_schema(items[item_id]["payload"], definition)
+        items[item_id]["status"] = "validated"
+        return deepcopy(items[item_id])
+
+    monkeypatch.setattr(run_workflow_handlers, "get_run_data_item", get_item)
+    monkeypatch.setattr(
+        run_workflow_handlers,
+        "get_run_data_item_by_workflow_task",
+        get_item_by_task,
+    )
+    monkeypatch.setattr(run_workflow_handlers, "add_run_data_item", add_item)
+    monkeypatch.setattr(run_workflow_handlers, "validate_run_data_item", validate_item)
+    monkeypatch.setattr(
+        run_workflow_handlers,
+        "get_active_run_data_schema",
+        lambda *, schema_id_value, **_kwargs: {
+            "definition": BUILTIN_SCHEMAS[schema_id_value]
+        },
+    )
+
+    async def render(_store, **kwargs):
+        artifact = {
+            "_id": "artifact-1",
+            "data_item_id": kwargs["data_item_id"],
+        }
+        artifacts[artifact["_id"]] = artifact
+        return artifact, True
+
+    monkeypatch.setattr(run_workflow_handlers, "create_visual_brief_artifact", render)
+
+    outputs = {
+        "collect_sources": {
+            "sources": [
+                {
+                    "title": "Source A",
+                    "reference": "document-a, page 1",
+                    "content": "Verified source content",
+                }
+            ]
+        },
+        "analyze_sources": {
+            "summary": "Grounded summary",
+            "findings": [
+                {"title": "Finding", "body": "Evidence-based detail", "tone": "neutral"}
+            ],
+            "sources": [{"title": "Source A", "reference": "document-a, page 1"}],
+        },
+        "prepare_visual_brief": {
+            "title": "Daily brief",
+            "summary": "Grounded summary",
+            "sections": [{"title": "Analysis", "body": "Evidence-based detail"}],
+            "sources": [{"title": "Source A", "reference": "document-a, page 1"}],
+        },
+    }
+
+    async def agent_runner(task, _prompt, _input_items, _schema):
+        return json.dumps(outputs[task["task_key"]])
+
+    handlers = RunWorkflowTaskHandlers(
+        agent_runner=agent_runner,
+        artifact_store=object(),
+    )
+    definitions = intelligence_brief_task_plan(
+        request_item_id="request-1",
+        collector_agent_id="agent-1",
+        analyst_agent_id="agent-2",
+        brief_editor_agent_id="agent-3",
+    )
+    runs.documents[run["_id"]]["authorized_agent_ids"] = [
+        "agent-1",
+        "agent-2",
+        "agent-3",
+    ]
+    created = await start_run_workflow(
+        run["_id"],
+        team_id="team-1",
+        actor_id="owner-1",
+        task_definitions=definitions,
+        at=NOW,
+    )
+    worker = DurableRunWorkflowWorker(
+        worker_id="worker-1",
+        handlers=handlers.mapping(),
+    )
+
+    for task in created:
+        completed = await worker.execute(task["_id"])
+        assert completed["status"] == "succeeded"
+
+    assert runs.documents[run["_id"]]["status"] == "awaiting_review"
+    assert len(items) == 4
+    assert all(item["status"] == "validated" for item in items.values())
+    assert artifacts["artifact-1"]["data_item_id"] in items
+
+
+@pytest.mark.asyncio
 async def test_failed_task_is_safe_and_can_retry(workflow):
     _runs, tasks = workflow
     run = _create_run()
@@ -286,6 +446,71 @@ async def test_failed_task_is_safe_and_can_retry(workflow):
     )
     assert retried["status"] == "queued"
     assert tasks.documents[task_id]["attempt"] == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_task_is_automatically_claimed_again_until_it_succeeds(workflow):
+    runs, _tasks = workflow
+    run = _create_run()
+    created = await start_run_workflow(
+        run["_id"],
+        team_id="team-1",
+        actor_id="owner-1",
+        task_definitions=[_plan()[0]],
+        at=NOW,
+    )
+    calls = 0
+
+    async def flaky(_task):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("transient provider failure")
+        return WorkflowTaskResult(output_item_ids=["item-1"])
+
+    worker = DurableRunWorkflowWorker(
+        worker_id="worker-1",
+        handlers={"collect_data": flaky},
+    )
+
+    first = await worker.execute(created[0]["_id"])
+    second = await worker.execute(created[0]["_id"])
+
+    assert first["status"] == "failed"
+    assert second["status"] == "succeeded"
+    assert second["attempt"] == 2
+    assert calls == 2
+    assert runs.documents[run["_id"]]["status"] == "awaiting_review"
+
+
+@pytest.mark.asyncio
+async def test_exhausted_task_marks_run_failed(workflow):
+    runs, _tasks = workflow
+    run = _create_run()
+    definition = dict(_plan()[0])
+    definition["max_attempts"] = 1
+    created = await start_run_workflow(
+        run["_id"],
+        team_id="team-1",
+        actor_id="owner-1",
+        task_definitions=[definition],
+        at=NOW,
+    )
+
+    async def fail(_task):
+        raise RuntimeError("provider details must stay private")
+
+    worker = DurableRunWorkflowWorker(
+        worker_id="worker-1",
+        handlers={"collect_data": fail},
+    )
+    failed = await worker.execute(created[0]["_id"])
+
+    assert failed["status"] == "failed"
+    assert runs.documents[run["_id"]]["status"] == "failed"
+    assert runs.documents[run["_id"]]["last_transition"]["reason_code"] == (
+        "workflow_task_attempts_exhausted"
+    )
 
 
 def test_workflow_indexes_cover_uniqueness_recovery_timeline_and_ttl(workflow):

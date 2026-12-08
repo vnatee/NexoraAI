@@ -3402,6 +3402,30 @@ export async function listRunWorkspacesApi(
     return data.runs ?? [];
 }
 
+export async function createIntelligenceBriefRunApi(
+    payload: {
+        team_id: string;
+        objective: string;
+        instructions: string;
+        source_constraints: string[];
+        as_of: string;
+        agent_roles: {
+            collector: string;
+            analyst: string;
+            brief_editor: string;
+        };
+    },
+    idToken: string
+): Promise<RunWorkspace> {
+    const response = await fetch("/run-workspaces/intelligence-brief", {
+        method: "POST",
+        headers: { ...(await getHeaders(idToken)), "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+    });
+    const data = await parseMCPResponse(response);
+    return data.run;
+}
+
 export async function getRunWorkspaceApi(
     runId: string,
     teamId: string,

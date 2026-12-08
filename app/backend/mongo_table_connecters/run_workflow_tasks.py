@@ -26,6 +26,7 @@ TASK_STATUSES = frozenset(
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_TASKS_PER_RUN = 100
 MAX_REFERENCES_PER_TASK = 100
+MAX_TASK_INSTRUCTION_CHARACTERS = 2_000
 LEASE_DURATION = timedelta(minutes=5)
 
 collection = get_database()["run_workflow_tasks"]
@@ -101,10 +102,17 @@ def _normalize_task_spec(value: object) -> dict[str, Any]:
     normalized_schema_version = (
         schema_version(expected_schema_version) if expected_schema_id else None
     )
+    instruction = str(value.get("instruction") or "").strip()
+    if len(instruction) > MAX_TASK_INSTRUCTION_CHARACTERS:
+        raise RunWorkspaceError(
+            "Workflow task instruction must not exceed "
+            f"{MAX_TASK_INSTRUCTION_CHARACTERS} characters"
+        )
     return {
         "task_key": task_key,
         "task_type": task_type,
         "phase": phase,
+        "instruction": instruction,
         "depends_on_task_keys": depends_on,
         "assigned_agent_id": (
             required_identifier(value.get("assigned_agent_id"), "assigned_agent_id")
@@ -329,6 +337,7 @@ def claim_run_workflow_task(
             "_id": required_identifier(task_id, "task_id"),
             "$or": [
                 {"status": "queued", "worker_id": {"$in": [None, ""]}},
+                {"status": "failed", "worker_id": {"$in": [None, ""]}},
                 {"status": "running", "lease_expires_at": {"$lte": now}},
             ],
             "$expr": {"$lt": ["$attempt", "$max_attempts"]},
@@ -499,6 +508,7 @@ def list_recoverable_run_workflow_tasks(
             {
                 "$or": [
                     {"status": "queued"},
+                    {"status": "failed"},
                     {"status": "running", "lease_expires_at": {"$lte": now}},
                 ],
                 "$expr": {"$lt": ["$attempt", "$max_attempts"]},
@@ -544,6 +554,7 @@ def serialize_run_workflow_task(document: dict[str, Any]) -> dict[str, Any]:
         "run_id": str(document.get("run_id") or ""),
         "task_key": str(document.get("task_key") or ""),
         "task_type": str(document.get("task_type") or ""),
+        "instruction": str(document.get("instruction") or ""),
         "phase": str(document.get("phase") or ""),
         "status": str(document.get("status") or ""),
         "stage": str(document.get("stage") or ""),

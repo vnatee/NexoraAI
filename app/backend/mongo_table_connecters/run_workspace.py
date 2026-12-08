@@ -68,6 +68,12 @@ def ensure_run_workspace_indexes() -> None:
     data_items.create_index(
         [("run_id", 1), ("schema_id", 1), ("schema_version", 1), ("status", 1)]
     )
+    data_items.create_index(
+        [("team_id", 1), ("run_id", 1), ("source.workflow_task_id", 1)],
+        unique=True,
+        partialFilterExpression={"source.workflow_task_id": {"$type": "string"}},
+        name="run_data_item_workflow_task",
+    )
     data_items.create_index("expires_at", expireAfterSeconds=0)
     artifacts.create_index([("team_id", 1), ("run_id", 1), ("created_at", 1)])
     artifacts.create_index(
@@ -538,6 +544,31 @@ def get_run_data_item(
     if document is None:
         raise RunWorkspaceError("Structured data was not found", status_code=404)
     return document
+
+
+def get_run_data_item_by_workflow_task(
+    workflow_task_id: str,
+    *,
+    run_id: str,
+    team_id: str,
+    actor_id: str = "",
+    agent_id: str = "",
+) -> dict[str, Any] | None:
+    run = get_workspace_run(
+        run_id,
+        team_id=team_id,
+        actor_id=actor_id,
+        agent_id=agent_id,
+    )
+    return data_items.find_one(
+        {
+            "run_id": run["_id"],
+            "team_id": run["team_id"],
+            "source.workflow_task_id": required_identifier(
+                workflow_task_id, "workflow_task_id"
+            ),
+        }
+    )
 
 
 def list_run_data_items(

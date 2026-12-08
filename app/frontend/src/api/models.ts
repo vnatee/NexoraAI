@@ -1024,6 +1024,7 @@ export interface RunWorkflowTask {
     run_id: string;
     task_key: string;
     task_type: string;
+    instruction: string;
     phase: "collecting" | "validating" | "processing";
     status: "blocked" | "queued" | "running" | "succeeded" | "failed" | "cancelled";
     stage: string;

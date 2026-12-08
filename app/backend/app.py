@@ -221,7 +221,11 @@ from mongo_table_connecters.evidence_matrix_jobs import (
     serialize_evidence_matrix_job,
     update_evidence_matrix_job_progress,
 )
-from mongo_table_connecters.run_data_schemas import ensure_run_data_schema_indexes
+from mongo_table_connecters.run_data_schemas import (
+    ensure_run_data_schema_indexes,
+    get_active_run_data_schema,
+    validate_run_data_item,
+)
 from mongo_table_connecters.run_workflow_tasks import (
     ensure_run_workflow_task_indexes,
     list_run_workflow_tasks,
@@ -229,6 +233,7 @@ from mongo_table_connecters.run_workflow_tasks import (
     serialize_run_workflow_task,
 )
 from mongo_table_connecters.run_workspace import (
+    add_run_data_item,
     create_workspace_run,
     ensure_run_workspace_indexes,
     get_run_artifact,
@@ -241,6 +246,7 @@ from mongo_table_connecters.run_workspace import (
     serialize_run_artifact,
     serialize_run_data_item,
     serialize_workspace_run,
+    transition_workspace_run_internal,
 )
 from mongo_table_connecters.agent_invocation_keys import (
     ACCESS_TYPE_EXTERNAL,
@@ -664,6 +670,14 @@ from core.run_artifact_store import (
     create_run_artifact_store,
 )
 from core.run_workspace import RunWorkspaceError
+from core.run_workflow_handlers import RunWorkflowTaskHandlers
+from core.run_workflow_templates import (
+    BUILTIN_SCHEMA_VERSION,
+    WORKFLOW_REQUEST_SCHEMA,
+    ensure_builtin_workflow_schemas,
+    intelligence_brief_task_plan,
+)
+from core.run_workflow_worker import DurableRunWorkflowWorker, start_run_workflow
 from core.visual_brief_service import create_visual_brief_artifact
 from core.document_attachments import (
     DisabledMalwareScanner,
@@ -3457,6 +3471,8 @@ async def _run_langgraph_as_chat_stream(
     session_state: Any,
     execution_context: str = "chat",
     audit_trail: AuditTrail | None = None,
+    allowed_risk_levels: frozenset[str] | None = None,
+    max_approved_write_calls: int | None = 0,
 ) -> AsyncGenerator[dict, None]:
     runtime = await create_agent_runtime(
         agent_id=agent_id,
@@ -3470,6 +3486,8 @@ async def _run_langgraph_as_chat_stream(
             "execution_context": execution_context,
         },
         audit_trail=audit_trail,
+        allowed_risk_levels=allowed_risk_levels,
+        max_approved_write_calls=max_approved_write_calls,
     )
     result = await runtime.run(messages)
     current_app.logger.info(
@@ -3940,6 +3958,9 @@ async def _execute_agent_invocation(
     input_text: str,
     conversation_id: str | None,
     usage_context: dict[str, Any],
+    execution_context: str | None = None,
+    workload: str = "agent_api",
+    allowed_risk_levels: frozenset[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     team_id = str(key_document.get("team_id") or "")
     _team, agent, data_group_ids = _validate_agent_invocation_target(
@@ -3948,6 +3969,11 @@ async def _execute_agent_invocation(
 
     access_type = normalize_agent_invocation_access_type(
         key_document.get("access_type")
+    )
+    resolved_execution_context = execution_context or (
+        "external_agent_api"
+        if access_type == ACCESS_TYPE_EXTERNAL
+        else "agent_api"
     )
     normalized_conversation_id = ensure_conversation_id(conversation_id)
     service_id = f"service:{key_document['_id']}"
@@ -3987,9 +4013,7 @@ async def _execute_agent_invocation(
         team_id=team_id,
         auth_claims=auth_claims,
         execution_context=(
-            "external_agent_api"
-            if access_type == ACCESS_TYPE_EXTERNAL
-            else "agent_api"
+            resolved_execution_context
         ),
         run_id=str(context.get("usage_request_id") or ""),
     )
@@ -4011,11 +4035,11 @@ async def _execute_agent_invocation(
             system_prompt=_agent_invocation_prompt(agent or {}),
             session_state=session_state,
             execution_context=(
-                "external_agent_api"
-                if access_type == ACCESS_TYPE_EXTERNAL
-                else "agent_api"
+                resolved_execution_context
             ),
             audit_trail=guardrail_audit,
+            allowed_risk_levels=allowed_risk_levels,
+            max_approved_write_calls=0,
         )
     except Exception as error:
         await guardrail_audit.emit(
@@ -4061,11 +4085,58 @@ async def _execute_agent_invocation(
     await _persist_user_usage(
         auth_claims,
         result,
-        "agent_api",
-        _usage_metadata(context, agent_id, "agent_api"),
+        workload,
+        _usage_metadata(context, agent_id, workload),
         context,
     )
     return result, normalized_conversation_id
+
+
+async def _execute_workspace_agent_task(
+    task: dict[str, Any],
+    prompt: str,
+    _input_items: list[dict[str, Any]],
+    _schema: dict[str, Any],
+) -> str:
+    team_id = str(task.get("team_id") or "")
+    agent_id = str(task.get("assigned_agent_id") or "")
+    team = get_team_by_id(team_id)
+    if not team or agent_id not in {str(item) for item in team.get("agent_id") or []}:
+        raise RunWorkspaceError(
+            "Assigned Agent is no longer available to this Team",
+            status_code=409,
+        )
+    run = await asyncio.to_thread(
+        get_workspace_run,
+        str(task.get("run_id") or ""),
+        team_id=team_id,
+        actor_id=str(task.get("created_by") or ""),
+    )
+    data_group_ids = [item["_id"] for item in _team_wide_invocation_data_groups(team)]
+    key_document = {
+        "_id": f"workflow:{task.get('run_id')}",
+        "team_id": team_id,
+        "allowed_agent_ids": [agent_id],
+        "allowed_data_group_ids": data_group_ids,
+        "allow_global_knowledge": False,
+        "access_type": ACCESS_TYPE_INTERNAL,
+    }
+    usage_context: dict[str, Any] = {
+        "workspace_run_id": str(task.get("run_id") or ""),
+        "workflow_task_id": str(task.get("_id") or ""),
+        "workflow_type": str(run.get("workflow_type") or ""),
+    }
+    result, _conversation_id = await _execute_agent_invocation(
+        key_document=key_document,
+        agent_id=agent_id,
+        input_text=prompt,
+        conversation_id=None,
+        usage_context=usage_context,
+        execution_context="run_workspace",
+        workload="workflow",
+        allowed_risk_levels=frozenset({"read", "render"}),
+    )
+    return str((result.get("message") or {}).get("content") or "")
 
 
 @bp.get("/teams/<team_id>/agent-api-keys")
@@ -7536,6 +7607,16 @@ async def create_run_workspace_route(auth_claims: dict[str, Any]):
             raise RunWorkspaceError(
                 "Every reviewer must be an active member of the selected Team"
             )
+        agent_ids = body.get("authorized_agent_ids") or []
+        if not isinstance(agent_ids, list):
+            raise RunWorkspaceError("authorized_agent_ids must be a list")
+        team_agent_ids = {str(item) for item in (team.get("agent_id") or [])}
+        if any(str(item) not in team_agent_ids for item in agent_ids):
+            raise RunWorkspaceError(
+                "Every workflow Agent must belong to the selected Team"
+            )
+        if any(not is_active_agent(get_agent_by_id(str(item))) for item in agent_ids):
+            raise RunWorkspaceError("Every workflow Agent must be active")
         raw_as_of = str(body.get("as_of") or "").strip()
         try:
             as_of = datetime.fromisoformat(raw_as_of.replace("Z", "+00:00"))
@@ -7552,6 +7633,7 @@ async def create_run_workspace_route(auth_claims: dict[str, Any]):
             workflow_type_name=body.get("workflow_type"),
             as_of=as_of,
             reviewer_user_ids=[str(item) for item in reviewer_ids],
+            authorized_agent_ids=[str(item) for item in agent_ids],
             metadata=body.get("metadata") or {},
             retention_days_value=body.get("retention_days"),
             idempotency_key=body.get("idempotency_key"),
@@ -7561,6 +7643,237 @@ async def create_run_workspace_route(auth_claims: dict[str, Any]):
         ), (201 if created else 200)
     except (AccessControlError, RunWorkspaceError) as error:
         return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
+
+
+@bp.post("/run-workspaces/<run_id>/start")
+@authenticated
+async def start_run_workspace_route(auth_claims: dict[str, Any], run_id: str):
+    try:
+        body = await request.get_json()
+        if not isinstance(body, dict):
+            raise RunWorkspaceError("request must be json")
+        team_id = str(body.get("team_id") or "").strip()
+        user, team = _require_team_access(auth_claims, team_id)
+        run = await asyncio.to_thread(
+            get_workspace_run,
+            run_id,
+            team_id=team_id,
+            actor_id=str(user.get("_id") or ""),
+        )
+        authorized_agent_ids = {
+            str(item) for item in run.get("authorized_agent_ids") or []
+        }
+        task_definitions = body.get("tasks")
+        if not isinstance(task_definitions, list):
+            raise RunWorkspaceError("tasks must be a list")
+        allowed_task_types = {"agent", "validate_data", "render_visual_brief"}
+        for task in task_definitions:
+            if not isinstance(task, dict):
+                raise RunWorkspaceError("Workflow tasks must be objects")
+            task_type = str(task.get("task_type") or "")
+            if task_type not in allowed_task_types:
+                raise RunWorkspaceError("Workflow plan contains an unsupported task type")
+            agent_id = str(task.get("assigned_agent_id") or "")
+            if task_type == "agent" and not agent_id:
+                raise RunWorkspaceError("Agent workflow tasks require an assigned Agent")
+            if task_type != "agent" and agent_id:
+                raise RunWorkspaceError(
+                    "Only Agent workflow tasks may have an assigned Agent"
+                )
+            if agent_id and agent_id not in {str(item) for item in team.get("agent_id") or []}:
+                raise RunWorkspaceError("Workflow task Agent does not belong to this Team")
+            if agent_id and not is_active_agent(get_agent_by_id(agent_id)):
+                raise RunWorkspaceError("Workflow task Agent must be active")
+            if agent_id and agent_id not in authorized_agent_ids:
+                raise RunWorkspaceError(
+                    "Workflow task Agent was not authorized when the Run was created"
+                )
+            if task_type == "agent":
+                schema_id_value = str(task.get("expected_schema_id") or "")
+                schema_version_value = task.get("expected_schema_version")
+                if not schema_id_value or schema_version_value is None:
+                    raise RunWorkspaceError(
+                        "Agent workflow tasks require an active output schema"
+                    )
+                await asyncio.to_thread(
+                    get_active_run_data_schema,
+                    team_id=team_id,
+                    schema_id_value=schema_id_value,
+                    version=schema_version_value,
+                )
+        tasks = await start_run_workflow(
+            run_id,
+            team_id=team_id,
+            actor_id=str(user.get("_id") or ""),
+            task_definitions=task_definitions,
+        )
+        return jsonify(
+            {"tasks": [serialize_run_workflow_task(item) for item in tasks]}
+        ), 202
+    except (AccessControlError, RunWorkspaceError) as error:
+        return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
+
+
+@bp.post("/run-workspaces/intelligence-brief")
+@authenticated
+async def create_intelligence_brief_run_route(auth_claims: dict[str, Any]):
+    run: dict[str, Any] | None = None
+    try:
+        body = await request.get_json()
+        if not isinstance(body, dict):
+            raise RunWorkspaceError("request must be json")
+        team_id = str(body.get("team_id") or "").strip()
+        user, team = _require_team_access(auth_claims, team_id)
+        owner_id = str(user.get("_id") or "")
+        objective = str(body.get("objective") or "").strip()
+        instructions = str(body.get("instructions") or "").strip()
+        source_constraints = body.get("source_constraints") or []
+        if not objective or len(objective) > 4000:
+            raise RunWorkspaceError("objective must contain 1-4000 characters")
+        if len(instructions) > 4000:
+            raise RunWorkspaceError("instructions must not exceed 4000 characters")
+        if (
+            not isinstance(source_constraints, list)
+            or len(source_constraints) > 30
+            or any(
+                not str(item).strip() or len(str(item).strip()) > 500
+                for item in source_constraints
+            )
+        ):
+            raise RunWorkspaceError(
+                "source_constraints must contain at most 30 entries of 1-500 characters"
+            )
+        roles = body.get("agent_roles")
+        if not isinstance(roles, dict):
+            raise RunWorkspaceError("agent_roles must be an object")
+        role_ids = {
+            role: str(roles.get(role) or "").strip()
+            for role in ("collector", "analyst", "brief_editor")
+        }
+        if any(not value for value in role_ids.values()):
+            raise RunWorkspaceError(
+                "collector, analyst and brief_editor Agents are required"
+            )
+        if len(set(role_ids.values())) != 3:
+            raise RunWorkspaceError(
+                "Collector, Analyst and Brief Editor must be different Agents"
+            )
+        team_agent_ids = {str(item) for item in team.get("agent_id") or []}
+        if any(value not in team_agent_ids for value in role_ids.values()):
+            raise RunWorkspaceError("Every workflow Agent must belong to this Team")
+        if any(not is_active_agent(get_agent_by_id(value)) for value in role_ids.values()):
+            raise RunWorkspaceError("Every workflow Agent must be active")
+        reviewer_ids = body.get("reviewer_user_ids") or []
+        if not isinstance(reviewer_ids, list):
+            raise RunWorkspaceError("reviewer_user_ids must be a list")
+        team_user_ids = {str(item) for item in (team.get("user_id") or [])}
+        if any(str(item) not in team_user_ids for item in reviewer_ids):
+            raise RunWorkspaceError("Every reviewer must belong to this Team")
+        raw_as_of = str(body.get("as_of") or "").strip()
+        try:
+            as_of = (
+                datetime.fromisoformat(raw_as_of.replace("Z", "+00:00"))
+                if raw_as_of
+                else datetime.now(timezone.utc)
+            )
+        except ValueError as error:
+            raise RunWorkspaceError(
+                "as_of must be an ISO 8601 timestamp with timezone"
+            ) from error
+        if as_of.tzinfo is None:
+            raise RunWorkspaceError("as_of must include a timezone")
+        run, created = await asyncio.to_thread(
+            create_workspace_run,
+            team_id=team_id,
+            owner_id=owner_id,
+            workflow_type_name="intelligence_brief",
+            as_of=as_of,
+            authorized_agent_ids=list(dict.fromkeys(role_ids.values())),
+            reviewer_user_ids=[str(item) for item in reviewer_ids],
+            metadata={"template": "intelligence_brief_v1"},
+            retention_days_value=body.get("retention_days"),
+            idempotency_key=body.get("idempotency_key"),
+        )
+        if not created:
+            existing_tasks = await asyncio.to_thread(
+                list_run_workflow_tasks,
+                str(run["_id"]),
+                team_id=team_id,
+                actor_id=owner_id,
+            )
+            return jsonify(
+                {
+                    "run": serialize_workspace_run(run),
+                    "tasks": [serialize_run_workflow_task(item) for item in existing_tasks],
+                    "created": False,
+                }
+            )
+        request_item = await asyncio.to_thread(
+            add_run_data_item,
+            str(run["_id"]),
+            team_id=team_id,
+            actor_id=owner_id,
+            item_type="workflow_request",
+            schema_id_value=WORKFLOW_REQUEST_SCHEMA,
+            schema_version_value=BUILTIN_SCHEMA_VERSION,
+            payload={
+                "objective": objective,
+                "instructions": instructions,
+                "source_constraints": [str(item).strip() for item in source_constraints],
+            },
+            classification="internal",
+            source={"type": "user_request"},
+        )
+        await asyncio.to_thread(
+            validate_run_data_item,
+            str(request_item["_id"]),
+            run_id=str(run["_id"]),
+            team_id=team_id,
+            actor_id=owner_id,
+        )
+        tasks = await start_run_workflow(
+            str(run["_id"]),
+            team_id=team_id,
+            actor_id=owner_id,
+            task_definitions=intelligence_brief_task_plan(
+                request_item_id=str(request_item["_id"]),
+                collector_agent_id=role_ids["collector"],
+                analyst_agent_id=role_ids["analyst"],
+                brief_editor_agent_id=role_ids["brief_editor"],
+            ),
+        )
+        current = await asyncio.to_thread(
+            get_workspace_run,
+            str(run["_id"]),
+            team_id=team_id,
+            actor_id=owner_id,
+        )
+        return jsonify(
+            {
+                "run": serialize_workspace_run(current),
+                "tasks": [serialize_run_workflow_task(item) for item in tasks],
+                "created": True,
+            }
+        ), 201
+    except Exception as error:
+        if run is not None and run.get("status") in {"created", "collecting"}:
+            try:
+                await asyncio.to_thread(
+                    transition_workspace_run_internal,
+                    str(run["_id"]),
+                    team_id=str(run["team_id"]),
+                    target_status="failed",
+                    system_actor="run-workspace-start",
+                    reason_code="workflow_start_failed",
+                )
+            except Exception:
+                current_app.logger.exception(
+                    "Unable to mark failed Run Workspace start: run_id=%s",
+                    run.get("_id"),
+                )
+        if isinstance(error, (AccessControlError, RunWorkspaceError)):
+            return jsonify({"error": str(error)}), getattr(error, "status_code", 400)
+        return error_response(error, "/run-workspaces/intelligence-brief")
 
 
 @bp.get("/run-workspaces")
@@ -17176,6 +17489,7 @@ async def setup_clients():
         ensure_evidence_matrix_job_indexes()
         ensure_run_workspace_indexes()
         ensure_run_data_schema_indexes()
+        ensure_builtin_workflow_schemas()
         ensure_run_workflow_task_indexes()
         ensure_knowledge_metadata_profile_indexes()
         ensure_user_mail_account_indexes()
@@ -17753,6 +18067,33 @@ async def setup_clients():
         current_app.logger.info("Skipping application data bootstrap")
         return
 
+    try:
+        workflow_poll_seconds = float(
+            os.getenv("RUN_WORKFLOW_POLL_SECONDS", "2")
+        )
+    except ValueError as error:
+        raise ValueError("RUN_WORKFLOW_POLL_SECONDS must be numeric") from error
+    if not math.isfinite(workflow_poll_seconds) or workflow_poll_seconds < 0.25:
+        raise ValueError("RUN_WORKFLOW_POLL_SECONDS must be at least 0.25")
+    workflow_handlers = RunWorkflowTaskHandlers(
+        agent_runner=_execute_workspace_agent_task,
+        artifact_store=run_artifact_store,
+    )
+    workflow_worker = DurableRunWorkflowWorker(
+        worker_id=f"run-workflow:{uuid.uuid4()}",
+        handlers=workflow_handlers.mapping(),
+    )
+    workflow_worker_task = asyncio.create_task(
+        workflow_worker.run_forever(poll_seconds=workflow_poll_seconds)
+    )
+    BACKGROUND_TASKS.add(workflow_worker_task)
+    workflow_worker_task.add_done_callback(BACKGROUND_TASKS.discard)
+    current_app.config["RUN_WORKFLOW_WORKER_TASK"] = workflow_worker_task
+    current_app.logger.info(
+        "Run Workflow worker started with poll interval %.2f seconds",
+        workflow_poll_seconds,
+    )
+
     system_health_monitor_task = asyncio.create_task(_run_system_health_monitor())
     BACKGROUND_TASKS.add(system_health_monitor_task)
     system_health_monitor_task.add_done_callback(BACKGROUND_TASKS.discard)
@@ -17899,6 +18240,12 @@ Don’t combine sources, list each source separately, for example [info1.txt][in
 
 @bp.after_app_serving
 async def close_clients():
+    if workflow_worker_task := current_app.config.get("RUN_WORKFLOW_WORKER_TASK"):
+        workflow_worker_task.cancel()
+        try:
+            await workflow_worker_task
+        except asyncio.CancelledError:
+            pass
     if health_monitor_task := current_app.config.get("SYSTEM_HEALTH_MONITOR_TASK"):
         health_monitor_task.cancel()
         try:

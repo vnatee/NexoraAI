@@ -47,7 +47,9 @@ class _Collection:
                 if not any(cls._matches(document, branch) for branch in expected):
                     return False
                 continue
-            actual = document.get(key)
+            actual = document
+            for part in key.split("."):
+                actual = actual.get(part) if isinstance(actual, dict) else None
             if isinstance(expected, dict):
                 for operator, value in expected.items():
                     if operator == "$in" and actual not in value:
@@ -371,7 +373,12 @@ def test_indexes_cover_acl_lifecycle_idempotency_and_ttl(workspace):
     run_data_schemas.ensure_run_data_schema_indexes()
 
     assert len(workspace["runs"].indexes) == 4
-    assert len(workspace["data_items"].indexes) == 3
+    assert len(workspace["data_items"].indexes) == 4
+    assert any(
+        options.get("name") == "run_data_item_workflow_task"
+        and options.get("unique") is True
+        for _keys, options in workspace["data_items"].indexes
+    )
     assert len(workspace["artifacts"].indexes) == 3
     assert any(
         options.get("name") == "run_artifact_lineage"
@@ -544,6 +551,40 @@ def test_system_schema_requires_explicit_admin_boundary_and_falls_back(workspace
     )
     assert resolved["scope"] == "system"
     assert resolved["team_id"] == ""
+
+
+def test_builtin_system_schema_bootstrap_is_idempotent_and_immutable(workspace):
+    definition = {
+        "type": "object",
+        "properties": {"summary": {"type": "string", "maxLength": 100}},
+        "required": ["summary"],
+        "additionalProperties": False,
+    }
+    first = run_data_schemas.ensure_system_run_data_schema(
+        schema_id_value="insightsphere.test_builtin",
+        version=1,
+        definition=definition,
+    )
+    second = run_data_schemas.ensure_system_run_data_schema(
+        schema_id_value="insightsphere.test_builtin",
+        version=1,
+        definition=definition,
+    )
+
+    assert first["status"] == "active"
+    assert second["_id"] == first["_id"]
+    assert len(workspace["schemas"].documents) == 1
+    with pytest.raises(RunWorkspaceError, match="immutable definition"):
+        run_data_schemas.ensure_system_run_data_schema(
+            schema_id_value="insightsphere.test_builtin",
+            version=1,
+            definition={
+                "type": "object",
+                "properties": {"changed": {"type": "boolean"}},
+                "required": ["changed"],
+                "additionalProperties": False,
+            },
+        )
 
 
 def test_active_schema_controls_staged_item_validation(workspace):

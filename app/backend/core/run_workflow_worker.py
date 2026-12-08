@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -14,6 +15,7 @@ from mongo_table_connecters.run_workflow_tasks import (
     create_run_workflow_tasks,
     delete_planned_run_workflow_tasks,
     heartbeat_run_workflow_task,
+    list_recoverable_run_workflow_tasks,
     list_run_workflow_tasks_internal,
     queue_ready_run_workflow_tasks,
     release_run_workflow_task,
@@ -179,15 +181,57 @@ class DurableRunWorkflowWorker:
             )
             raise
         except Exception as error:
-            return await asyncio.to_thread(
+            failed = await asyncio.to_thread(
                 complete_run_workflow_task,
                 str(task["_id"]),
                 self.worker_id,
                 error=error,
             )
+            if failed is not None and int(failed.get("attempt") or 0) >= int(
+                failed.get("max_attempts") or 0
+            ):
+                run = await asyncio.to_thread(
+                    get_workspace_run_internal,
+                    str(task["run_id"]),
+                    team_id=str(task["team_id"]),
+                )
+                if run.get("status") in TASK_PHASES:
+                    await asyncio.to_thread(
+                        transition_workspace_run_internal,
+                        str(task["run_id"]),
+                        team_id=str(task["team_id"]),
+                        target_status="failed",
+                        system_actor=self.worker_id,
+                        reason_code="workflow_task_attempts_exhausted",
+                    )
+            return failed
         finally:
             heartbeat.cancel()
             try:
                 await heartbeat
             except asyncio.CancelledError:
                 pass
+
+    async def run_forever(
+        self,
+        *,
+        poll_seconds: float = 2,
+        batch_size: int = 20,
+    ) -> None:
+        if poll_seconds < 0.25:
+            raise ValueError("poll_seconds must be at least 0.25")
+        if batch_size < 1 or batch_size > 100:
+            raise ValueError("batch_size must be between 1 and 100")
+        while True:
+            try:
+                tasks = await asyncio.to_thread(
+                    list_recoverable_run_workflow_tasks,
+                    limit=batch_size,
+                )
+                for task in tasks:
+                    await self.execute(str(task["_id"]))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logging.exception("Run Workflow worker cycle failed")
+            await asyncio.sleep(poll_seconds)

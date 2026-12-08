@@ -18,6 +18,7 @@ import {
     Typography
 } from "@mui/material";
 import CheckCircleOutlineIcon from "@mui/icons-material/CheckCircleOutline";
+import AddIcon from "@mui/icons-material/Add";
 import AutoAwesomeIcon from "@mui/icons-material/AutoAwesome";
 import DownloadIcon from "@mui/icons-material/Download";
 import OpenInNewIcon from "@mui/icons-material/OpenInNew";
@@ -27,8 +28,10 @@ import RuleIcon from "@mui/icons-material/Rule";
 import { useMsal } from "@azure/msal-react";
 
 import {
+    createIntelligenceBriefRunApi,
     createRunVisualBriefApi,
     getRunWorkspaceApi,
+    get_agent_by_team,
     getRunArtifactContentApi,
     listRunWorkspacesApi,
     retainRunWorkspaceApi,
@@ -36,6 +39,7 @@ import {
     reviewRunWorkspaceApi
 } from "../../api/api";
 import {
+    Agent,
     RunWorkspace,
     RunWorkspaceDetail,
     RunWorkflowTask,
@@ -81,6 +85,14 @@ export function RunWorkspacePage({ team }: Props) {
     const [reviewAction, setReviewAction] = useState<"approve" | "reject" | null>(null);
     const [reviewComment, setReviewComment] = useState("");
     const [submitting, setSubmitting] = useState(false);
+    const [agents, setAgents] = useState<Agent[]>([]);
+    const [createOpen, setCreateOpen] = useState(false);
+    const [objective, setObjective] = useState("");
+    const [instructions, setInstructions] = useState("");
+    const [sourceConstraints, setSourceConstraints] = useState("");
+    const [collectorAgentId, setCollectorAgentId] = useState("");
+    const [analystAgentId, setAnalystAgentId] = useState("");
+    const [briefEditorAgentId, setBriefEditorAgentId] = useState("");
 
     const loadDetail = useCallback(
         async (runId: string) => {
@@ -124,6 +136,19 @@ export function RunWorkspacePage({ team }: Props) {
     useEffect(() => {
         void loadRuns();
     }, [team._id, status]);
+
+    useEffect(() => {
+        const loadAgents = async () => {
+            try {
+                const token = await getToken(instance);
+                const response = await get_agent_by_team(team._id, token ?? "", false);
+                setAgents(response ?? []);
+            } catch (value) {
+                setError(value instanceof Error ? value.message : "Failed to load Team Agents");
+            }
+        };
+        void loadAgents();
+    }, [instance, team._id]);
 
     const phases = useMemo(() => {
         const grouped = new Map<string, RunWorkflowTask[]>();
@@ -253,6 +278,51 @@ export function RunWorkspacePage({ team }: Props) {
         }
     };
 
+    const createIntelligenceBrief = async () => {
+        if (!objective.trim()) return;
+        setSubmitting(true);
+        setError("");
+        try {
+            const token = await getToken(instance);
+            const run = await createIntelligenceBriefRunApi(
+                {
+                    team_id: team._id,
+                    objective: objective.trim(),
+                    instructions: instructions.trim(),
+                    source_constraints: sourceConstraints
+                        .split("\n")
+                        .map(value => value.trim())
+                        .filter(Boolean),
+                    as_of: new Date().toISOString(),
+                    agent_roles: {
+                        collector: collectorAgentId,
+                        analyst: analystAgentId,
+                        brief_editor: briefEditorAgentId
+                    }
+                },
+                token ?? ""
+            );
+            setCreateOpen(false);
+            setObjective("");
+            setInstructions("");
+            setSourceConstraints("");
+            setSelectedRunId(run.id);
+            await loadRuns();
+        } catch (value) {
+            setError(value instanceof Error ? value.message : "Intelligence Brief Run could not be started");
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    const roleSelectionValid = Boolean(
+        objective.trim()
+        && collectorAgentId
+        && analystAgentId
+        && briefEditorAgentId
+        && new Set([collectorAgentId, analystAgentId, briefEditorAgentId]).size === 3
+    );
+
     return (
         <Stack spacing={2} sx={{ width: "100%" }}>
             <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ xs: "stretch", sm: "center" }} justifyContent="space-between">
@@ -263,6 +333,9 @@ export function RunWorkspacePage({ team }: Props) {
                     </Typography>
                 </Box>
                 <Stack direction="row" spacing={1}>
+                    <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateOpen(true)}>
+                        New brief
+                    </Button>
                     <TextField select size="small" label="Status" value={status} onChange={event => setStatus(event.target.value)} sx={{ minWidth: 170 }}>
                         <MenuItem value="">All statuses</MenuItem>
                         {[
@@ -393,6 +466,16 @@ export function RunWorkspacePage({ team }: Props) {
                                                                 <Typography variant="caption" color="text.secondary">
                                                                     {readable(task.task_type)} · Attempt {task.attempt}/{task.max_attempts}
                                                                 </Typography>
+                                                                {task.instruction && (
+                                                                    <Typography
+                                                                        variant="caption"
+                                                                        color="text.secondary"
+                                                                        title={task.instruction}
+                                                                        sx={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", mt: 0.25 }}
+                                                                    >
+                                                                        {task.instruction}
+                                                                    </Typography>
+                                                                )}
                                                             </Box>
                                                             <Stack direction="row" spacing={1} alignItems="center">
                                                                 <Chip size="small" color={statusColor(task.status)} label={readable(task.status)} />
@@ -528,6 +611,72 @@ export function RunWorkspacePage({ team }: Props) {
                         disabled={submitting || (reviewAction === "reject" && !reviewComment.trim())}
                     >
                         {submitting ? "Saving…" : reviewAction === "approve" ? "Approve" : "Reject"}
+                    </Button>
+                </DialogActions>
+            </Dialog>
+
+            <Dialog open={createOpen} onClose={() => !submitting && setCreateOpen(false)} fullWidth maxWidth="md">
+                <DialogTitle>Start Intelligence Brief Run</DialogTitle>
+                <DialogContent>
+                    <Stack spacing={2} sx={{ pt: 1 }}>
+                        <Alert severity="info">
+                            Assign three Active Agents with different responsibilities. Integrations and Knowledge configured on each Agent are used during its task.
+                        </Alert>
+                        <TextField
+                            label="Objective"
+                            value={objective}
+                            onChange={event => setObjective(event.target.value)}
+                            required
+                            multiline
+                            minRows={3}
+                            inputProps={{ maxLength: 4000 }}
+                            helperText="Describe the information to collect and the outcome needed."
+                        />
+                        <TextField
+                            label="Additional instructions"
+                            value={instructions}
+                            onChange={event => setInstructions(event.target.value)}
+                            multiline
+                            minRows={2}
+                            inputProps={{ maxLength: 4000 }}
+                        />
+                        <TextField
+                            label="Source constraints"
+                            value={sourceConstraints}
+                            onChange={event => setSourceConstraints(event.target.value)}
+                            multiline
+                            minRows={2}
+                            helperText="Optional. Enter one allowed source, domain or constraint per line."
+                        />
+                        {[
+                            ["Collector Agent", collectorAgentId, setCollectorAgentId],
+                            ["Analyst Agent", analystAgentId, setAnalystAgentId],
+                            ["Brief Editor Agent", briefEditorAgentId, setBriefEditorAgentId]
+                        ].map(([label, value, setter]) => (
+                            <TextField
+                                key={String(label)}
+                                select
+                                label={String(label)}
+                                value={String(value)}
+                                onChange={event => (setter as React.Dispatch<React.SetStateAction<string>>)(event.target.value)}
+                                required
+                            >
+                                {agents.map(agent => (
+                                    <MenuItem key={agent._id} value={agent._id}>{agent.agent_name}</MenuItem>
+                                ))}
+                            </TextField>
+                        ))}
+                        {agents.length < 3 && (
+                            <Alert severity="warning">
+                                This workflow needs at least three different Active Agents. Create and test them in Agent Management first.
+                            </Alert>
+                        )}
+                    </Stack>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setCreateOpen(false)} disabled={submitting}>Cancel</Button>
+                    <Button variant="contained" disabled={submitting || !roleSelectionValid} onClick={() => void createIntelligenceBrief()}>
+                        {submitting ? "Starting…" : "Start Run"}
                     </Button>
                 </DialogActions>
             </Dialog>

@@ -268,6 +268,57 @@ def get_active_run_data_schema(
     return system_schema
 
 
+def ensure_system_run_data_schema(
+    *,
+    schema_id_value: str,
+    version: int,
+    definition: dict[str, Any],
+    actor_id: str = "system:run-workspace",
+) -> dict[str, Any]:
+    normalized_definition = json.loads(
+        canonical_json(
+            validate_schema_definition(definition),
+            label="Schema definition",
+        )
+    )
+    identity = _schema_query(
+        scope="system",
+        team_id="",
+        schema_id_value=schema_id_value,
+        version=version,
+    )
+    existing = schemas.find_one(identity)
+    if existing is None:
+        existing = create_run_data_schema(
+            scope="system",
+            schema_id_value=schema_id_value,
+            version=version,
+            definition=normalized_definition,
+            actor_id=actor_id,
+            allow_system_scope=True,
+        )
+    if existing.get("definition") != normalized_definition:
+        raise RunWorkspaceError(
+            "Built-in schema version differs from the stored immutable definition; "
+            "publish a new schema version",
+            status_code=409,
+        )
+    if existing.get("status") == "draft":
+        return activate_run_data_schema(
+            scope="system",
+            schema_id_value=schema_id_value,
+            version=version,
+            actor_id=actor_id,
+            allow_system_scope=True,
+        )
+    if existing.get("status") != "active":
+        raise RunWorkspaceError(
+            "Built-in schema version is retired; publish a new schema version",
+            status_code=409,
+        )
+    return existing
+
+
 def validate_run_data_item(
     item_id: str,
     *,

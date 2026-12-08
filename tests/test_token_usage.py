@@ -143,6 +143,9 @@ def test_insert_user_usage_persists_safe_analytics_dimensions(monkeypatch):
             "model": "gpt-4.1-mini",
             "agent_mode": "agentic",
             "route_type": "external_gateway",
+            "workspace_run_id": "run-1",
+            "workflow_task_id": "task-1",
+            "workflow_type": "intelligence_brief",
         },
     )
 
@@ -152,12 +155,28 @@ def test_insert_user_usage_persists_safe_analytics_dimensions(monkeypatch):
     assert stored["metadata"]["provider"] == "openai"
     assert stored["metadata"]["agent_mode"] == "agentic"
     assert stored["metadata"]["route_type"] == "external_gateway"
+    assert stored["metadata"]["workspace_run_id"] == "run-1"
+    assert stored["metadata"]["workflow_task_id"] == "task-1"
+    assert stored["metadata"]["workflow_type"] == "intelligence_brief"
     assert stored["model_calls"][0]["route_type"] == "external_gateway"
     assert stored["model_calls"][0]["total_tokens"] == 17
     assert stored["model_calls"][0]["call_id"]
     assert stored["model_calls"][0]["cost_snapshot"]["status"] == "unpriced"
     assert stored["metering"]["model_call_count"] == 1
     assert "raw response" not in str(stored)
+
+
+def test_usage_indexes_include_workspace_run_lookup(monkeypatch):
+    collection = MagicMock()
+    monkeypatch.setattr(save_tokens_usage, "usage_collection", collection)
+
+    save_tokens_usage.ensure_usage_event_indexes()
+
+    assert any(
+        call.args[0] == [("metadata.workspace_run_id", 1), ("create_at", -1)]
+        and call.kwargs.get("name") == "usage_workspace_run_period"
+        for call in collection.create_index.call_args_list
+    )
 
 
 def test_missing_provider_total_does_not_add_reasoning_twice():
